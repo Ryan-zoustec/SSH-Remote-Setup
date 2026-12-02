@@ -276,6 +276,14 @@ if (Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue) {
     New-NetFirewallRule -Name $ruleName -DisplayName 'OpenSSH Server (pcx)' -Enabled True `
         -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 -RemoteAddress $addr | Out-Null
 }
+# 其他「對所有來源開放」的 OpenSSH 規則 (例如先前手動安裝 Win32-OpenSSH MSI 時加的 OpenSSH SSH Server Preview (sshd)) 會讓上面的來源限制失效：停用並記錄，移除時恢復
+$disabledRules = @(if ($state.PSObject.Properties.Name -contains 'disabledRules') { $state.disabledRules })
+foreach ($fr in @(Get-NetFirewallRule -DisplayName 'OpenSSH*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne $ruleName -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Enabled -eq 'True' })) {
+    Set-NetFirewallRule -Name $fr.Name -Enabled False
+    if ($disabledRules -notcontains $fr.Name) { $disabledRules += $fr.Name }
+    Write-Host "已停用對所有來源開放的防火牆規則: $($fr.DisplayName) (改由 pcx 規則限制來源，移除時恢復)"
+}
+$state | Add-Member -Force -NotePropertyName disabledRules -NotePropertyValue $disabledRules
 
 # 3. 寫入公鑰 (系統管理員群組使用 administrators_authorized_keys)
 #    加上 from= (只接受來自允許來源的連線，私鑰外流也無法從別處使用) 與 restrict (關閉轉發/agent/X11/pty)

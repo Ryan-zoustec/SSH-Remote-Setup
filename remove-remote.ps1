@@ -57,6 +57,9 @@ if (-not $state) {
             Remove-NetFirewallRule -Name $ruleName
         }
     }
+    if ($state.PSObject.Properties.Name -contains 'disabledRules') {
+        foreach ($n in @($state.disabledRules)) { if ($n) { Set-NetFirewallRule -Name $n -Enabled True -ErrorAction SilentlyContinue } }
+    }
     # 5. 服務：pcx 裝的、或原本沒在執行 => 停用；否則維持執行並套用還原後的設定
     if (Get-Service sshd -ErrorAction SilentlyContinue) {
         if ($state.installedServer -or -not $state.wasRunning) {
