@@ -31,6 +31,7 @@ $logName = 'pcx-install-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)
 $LogFile = Join-Path $PSScriptRoot $logName
 try { [IO.File]::WriteAllText($LogFile, '') } catch { $LogFile = Join-Path $env:TEMP $logName }
 try { Start-Transcript -LiteralPath $LogFile -Force | Out-Null } catch { $LogFile = $null }
+Write-Host "pcx PC2 安裝程式 (2026-12 版，支援離線安裝)$(if ($LogFile) { "；安裝記錄即時寫入: $LogFile" })"
 
 # 讀記錄檔最後幾行 (CBS.log 等可能被系統鎖住，用共用模式讀)
 function Get-LogTail([string]$path, [int]$lines = 40) {
