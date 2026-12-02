@@ -5,13 +5,26 @@
     .\setup-remote.ps1 -PublicKey "ssh-ed25519 AAAA... pcx"
     .\setup-remote.ps1 -PublicKey .\id.pub -AllowFrom 192.168.1.0/24,100.64.0.0/10 -DisablePasswordLogin
   -AllowFrom: LocalSubnet (預設) | 網段/IP，可用逗號分隔 | Any
+  -Offline: 這台電腦不能上網，只用同資料夾內附的 OpenSSH-*.msi 安裝 (pcx invite windows 預設會加)
 #>
 param(
     [Parameter(Mandatory)][string]$PublicKey,   # 公鑰內容，或 .pub 檔路徑
     [string]$AllowFrom = 'LocalSubnet',
-    [switch]$DisablePasswordLogin
+    [switch]$DisablePasswordLogin,
+    [switch]$Offline              # pcx invite 內附離線安裝檔時加上：缺少安裝檔就報錯，不改連 Windows Update
 )
 $ErrorActionPreference = 'Stop'
+
+# 關閉主控台的「快速編輯」：在視窗內點一下會進入「選取」模式並暫停整個安裝 (看起來像卡住)
+try {
+    Add-Type -Namespace Pcx -Name Con -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int h);
+[DllImport("kernel32.dll")] public static extern bool GetConsoleMode(IntPtr h, out uint m);
+[DllImport("kernel32.dll")] public static extern bool SetConsoleMode(IntPtr h, uint m);
+'@
+    $hIn = [Pcx.Con]::GetStdHandle(-10); $m = 0
+    if ([Pcx.Con]::GetConsoleMode($hIn, [ref]$m)) { [void][Pcx.Con]::SetConsoleMode($hIn, (($m -band (-bnot 0x40)) -bor 0x80)) }
+} catch { }
 
 # 0. 安裝記錄：整個過程 (含診斷資訊) 寫到腳本旁的 pcx-install-*.log，資料夾不能寫時改放 %TEMP%
 $logName = 'pcx-install-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)
@@ -71,7 +84,7 @@ Write-Diag '環境' {
     "Windows    : $($os.Caption) $($os.Version) (build $($os.BuildNumber)) $($os.OSArchitecture) 語系 $((Get-Culture).Name)"
     "PowerShell : $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))"
     "腳本位置   : $PSCommandPath"
-    "參數       : AllowFrom=$AllowFrom DisablePasswordLogin=$DisablePasswordLogin"
+    "參數       : AllowFrom=$AllowFrom DisablePasswordLogin=$DisablePasswordLogin Offline=$Offline"
     "已提升權限 : $(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
     Get-Service sshd, wuauserv -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize
     Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Format-Table InterfaceAlias, IPAddress, PrefixLength -AutoSize
@@ -194,6 +207,9 @@ if ($svcBefore) {
     }
     Write-Host 'OpenSSH Server 安裝完成。'
 } else {
+    if ($Offline) {
+        Stop-WithErrorRequest 'OPENSSH_MSI_MISSING' '這台電腦還沒有 OpenSSH Server，資料夾裡也找不到內附的安裝檔 (OpenSSH-*.msi)，而這台電腦不能連 Windows Update。' '請在 PC1 用新版 pcx invite windows 重新產生資料夾，確認裡面有 OpenSSH-*.msi 與 openssh-msi.sha256，再把整個資料夾複製過來執行 INSTALL.cmd。'
+    }
     $wu = Get-Service wuauserv -ErrorAction SilentlyContinue
     if ($wu -and $wu.StartType -eq 'Disabled') {
         Stop-WithErrorRequest 'WINDOWS_UPDATE_DISABLED' 'Windows Update 服務 (wuauserv) 被停用，無法下載 OpenSSH Server，安裝會一直卡住。' $wuHelp

@@ -631,7 +631,7 @@ Windows Update 失敗、apt 被鎖住等)，會印出固定格式的區塊：
   MCP_SCAN_FAILED         pcx mcp scan 讀不到 PC2 上的設定檔
   PC2 安裝腳本的問題：
     Windows  WINDOWS_UPDATE_DISABLED / WINDOWS_CAPABILITY_QUERY_FAILED / WINDOWS_CAPABILITY_QUERY_TIMEOUT / OPENSSH_NOT_AVAILABLE /
-             OPENSSH_MSI_ARCH_MISMATCH / OPENSSH_MSI_HASH_MISMATCH / OPENSSH_INSTALL_FAILED / OPENSSH_INSTALL_TIMEOUT /
+             OPENSSH_MSI_ARCH_MISMATCH / OPENSSH_MSI_HASH_MISMATCH / OPENSSH_MSI_MISSING / OPENSSH_INSTALL_FAILED / OPENSSH_INSTALL_TIMEOUT /
              SSHD_START_FAILED / SETUP_UNEXPECTED_ERROR / NO_IP_ADDRESS (詳情在 PC2 資料夾的 pcx-install-*.log)
   產生安裝資料夾 (pcx invite windows)：OPENSSH_MSI_DOWNLOAD_FAILED / OPENSSH_MSI_UNTRUSTED
     Ubuntu   NOT_DEBIAN / NO_SYSTEMD / APT_FAILED / APT_UPGRADE_FAILED / SSHD_START_FAILED / SUDOERS_INVALID / NO_IP_ADDRESS
@@ -1199,6 +1199,7 @@ exit $LASTEXITCODE
                 [IO.File]::WriteAllText((Join-Path $dir 'openssh-msi.sha256'), "$($msi.Sha256)  $($msi.Name)`n", $utf8)
             }
             $flag = if ($DisablePassword) { ' -DisablePasswordLogin' } else { '' }
+            if (-not $NoBundle) { $flag += ' -Offline' }
             $bat = @'
 @echo off
 chcp 65001 >nul
