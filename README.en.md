@@ -27,7 +27,7 @@ Both versions do the same things: the wizard asks step by step and runs the comm
 pcx invite windows                # or: pcx invite ubuntu
 ```
 
-`invite` creates a plain-text folder `pcx-pc2-windows` / `pcx-pc2-ubuntu` in the current directory (scripts, your public key `pcx.pub` and a `README.txt`, with no encoding or obfuscation). For Windows, PC2 is assumed to have no internet access by default: PC1 downloads Microsoft's official OpenSSH Server installer (the Win32-OpenSSH MSI, about 7 MB; checked against the SHA256 published by GitHub and Microsoft's digital signature, cached in `~\.pcx\cache`) into the folder, and PC2 checks it against `openssh-msi.sha256` before installing, with no network needed. Add `-Arch arm64` for an ARM PC2, or `-NoBundle` if PC2 can reach the internet and you prefer the built-in Windows optional feature. Add `-SingleFile` to produce a single file instead (no bundled installer), or `-Out <name>` to choose the output name.
+`invite` creates a plain-text folder `pcx-pc2-windows` / `pcx-pc2-ubuntu` in the current directory (scripts, your public key `pcx.pub` and a `README.txt`, with no encoding or obfuscation). For Windows, PC2 is assumed to have no internet access by default: PC1 downloads Microsoft's official OpenSSH Server installer (the Win32-OpenSSH MSI, about 7 MB; checked against the SHA256 published by GitHub and Microsoft's digital signature, cached in `~\.pcx\cache`) into the folder, and PC2 checks it against `openssh-msi.sha256` before installing, with no network needed. Add `-Arch arm64` for an ARM PC2, `-NoBundle` if PC2 can reach the internet and you prefer the built-in Windows optional feature, or `-SkipInstall` if OpenSSH Server is already installed on PC2 and only the key and firewall need setting up. Add `-SingleFile` to produce a single file instead (no bundled installer), or `-Out <name>` to choose the output name.
 
 **2. PC2: copy the whole folder over and run it**
 
@@ -94,7 +94,7 @@ Do what the "需要" (need) line says, then continue. An AI agent that sees this
 | Remote MCP | `MCP_NEEDS_USER`, `MCP_NOT_REGISTERED`, `MCP_TEST_FAILED`, `MCP_SCAN_FAILED` |
 | harden / removal | `HARDEN_PRECHECK_FAILED`, `HARDEN_NO_ADMIN`, `HARDEN_NO_SUDO`, `HARDEN_FAILED`, `HARDEN_VERIFY_FAILED`, `HARDEN_NOT_EFFECTIVE`, `TEARDOWN_FAILED`, `UNINSTALL_PARTIAL` |
 | Making the install folder (`pcx invite windows`) | `OPENSSH_MSI_DOWNLOAD_FAILED`, `OPENSSH_MSI_UNTRUSTED` |
-| PC2 install (Windows) | `INVALID_ALLOW_FROM`, `WINDOWS_UPDATE_DISABLED`, `WINDOWS_CAPABILITY_QUERY_FAILED`, `WINDOWS_CAPABILITY_QUERY_TIMEOUT`, `OPENSSH_NOT_AVAILABLE`, `OPENSSH_MSI_ARCH_MISMATCH`, `OPENSSH_MSI_HASH_MISMATCH`, `OPENSSH_MSI_MISSING`, `OPENSSH_INSTALL_FAILED`, `OPENSSH_INSTALL_TIMEOUT`, `SSHD_START_FAILED`, `SETUP_UNEXPECTED_ERROR`, `NO_IP_ADDRESS` |
+| PC2 install (Windows) | `INVALID_ALLOW_FROM`, `WINDOWS_UPDATE_DISABLED`, `WINDOWS_CAPABILITY_QUERY_FAILED`, `WINDOWS_CAPABILITY_QUERY_TIMEOUT`, `OPENSSH_NOT_AVAILABLE`, `OPENSSH_MSI_ARCH_MISMATCH`, `OPENSSH_MSI_HASH_MISMATCH`, `OPENSSH_MSI_MISSING`, `OPENSSH_NOT_INSTALLED`, `OPENSSH_INSTALL_FAILED`, `OPENSSH_INSTALL_TIMEOUT`, `SSHD_START_FAILED`, `SETUP_UNEXPECTED_ERROR`, `NO_IP_ADDRESS` |
 | PC2 install (Ubuntu) | `INVALID_ALLOW_FROM`, `NOT_DEBIAN`, `NO_SYSTEMD`, `APT_FAILED`, `APT_UPGRADE_FAILED`, `SSHD_START_FAILED`, `SUDOERS_INVALID`, `NO_IP_ADDRESS` |
 
 See `pcx help errors` for what each code means.

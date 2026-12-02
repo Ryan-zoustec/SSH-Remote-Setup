@@ -29,7 +29,7 @@
   add 的選項:    -Port 22  -Key <已有的私鑰，例如雲端 VM 的 .pem>  -Jump <user@跳板機>  -Force (同一台已用別的名稱註冊時仍要新增)
   invite 的選項: -AllowFrom <LocalSubnet | 192.168.1.0/24 | 100.64.0.0/10 | Any>  -DisablePassword (安裝時就關閉密碼登入，建議改用 pcx harden)
                  -UpgradeServer (Ubuntu：順便升級 openssh-server)  -PasswordlessSudo (Ubuntu：授權免密碼 sudo，等同 root，請謹慎)  -Out <名稱>
-                 Windows 預設內附 OpenSSH Server 安裝檔讓 PC2 離線安裝 (PC1 會從 GitHub 下載)；-Arch arm64 (ARM 版 PC2)  -NoBundle (PC2 能上網時不內附)
+                 Windows 預設內附 OpenSSH Server 安裝檔讓 PC2 離線安裝 (PC1 會從 GitHub 下載)；-Arch arm64 (ARM 版 PC2)  -NoBundle (PC2 能上網時不內附)  -SkipInstall (PC2 已裝好 OpenSSH，只設定金鑰與防火牆)
   執行的選項:    -RunTimeout 120 (遠端指令總逾時秒數)  -Timeout 60 (連線逾時)  -Encoding utf-8 (遠端輸出亂碼時改 950)
   teardown / uninstall 的選項: -UninstallServer  -Yes (不詢問)；uninstall 另有 -All  -Force (遠端失敗也繼續清本機)
 
@@ -50,6 +50,7 @@ param(
     [switch]$PasswordlessSudo,
     [switch]$SingleFile,
     [switch]$NoBundle,
+    [switch]$SkipInstall,
     [ValidateSet('x64', 'arm64')][string]$Arch = 'x64',
     [string]$File,
     [string]$Out,
@@ -631,7 +632,7 @@ Windows Update 失敗、apt 被鎖住等)，會印出固定格式的區塊：
   MCP_SCAN_FAILED         pcx mcp scan 讀不到 PC2 上的設定檔
   PC2 安裝腳本的問題：
     Windows  WINDOWS_UPDATE_DISABLED / WINDOWS_CAPABILITY_QUERY_FAILED / WINDOWS_CAPABILITY_QUERY_TIMEOUT / OPENSSH_NOT_AVAILABLE /
-             OPENSSH_MSI_ARCH_MISMATCH / OPENSSH_MSI_HASH_MISMATCH / OPENSSH_MSI_MISSING / OPENSSH_INSTALL_FAILED / OPENSSH_INSTALL_TIMEOUT /
+             OPENSSH_MSI_ARCH_MISMATCH / OPENSSH_MSI_HASH_MISMATCH / OPENSSH_MSI_MISSING / OPENSSH_NOT_INSTALLED / OPENSSH_INSTALL_FAILED / OPENSSH_INSTALL_TIMEOUT /
              SSHD_START_FAILED / SETUP_UNEXPECTED_ERROR / NO_IP_ADDRESS (詳情在 PC2 資料夾的 pcx-install-*.log)
   產生安裝資料夾 (pcx invite windows)：OPENSSH_MSI_DOWNLOAD_FAILED / OPENSSH_MSI_UNTRUSTED
     Ubuntu   NOT_DEBIAN / NO_SYSTEMD / APT_FAILED / APT_UPGRADE_FAILED / SSHD_START_FAILED / SUDOERS_INVALID / NO_IP_ADDRESS
@@ -650,7 +651,7 @@ env = @'
 參數一覽：
   add       -Port 22  -Key <私鑰>  -Jump <user@跳板機>  -Force (同一台已用別的名稱註冊時仍要新增)
   invite    -AllowFrom <LocalSubnet | 網段 | 100.64.0.0/10 | Any>  -DisablePassword  -UpgradeServer
-            -PasswordlessSudo (僅 Ubuntu，等同 root)  -SingleFile  -Out <名稱>  -Arch x64|arm64  -NoBundle (僅 Windows)
+            -PasswordlessSudo (僅 Ubuntu，等同 root)  -SingleFile  -Out <名稱>  -Arch x64|arm64  -NoBundle  -SkipInstall (僅 Windows)
   執行      -RunTimeout 120 (遠端指令總逾時秒數)  -Timeout 60 (連線逾時)  -Encoding utf-8 (亂碼改 950)
   status/clean   -Timeout 5  -IncludeOffline  -Yes
   teardown/uninstall   -UninstallServer  -Yes (不詢問)；uninstall 另有 -All  -Force (遠端失敗也繼續清本機)
@@ -1193,13 +1194,13 @@ exit $LASTEXITCODE
             # PC2 預設視為離線：內附 OpenSSH Server 安裝檔與其 SHA256，PC2 不需要連 Windows Update
             Get-ChildItem $dir -Filter 'OpenSSH-*.msi' -ErrorAction SilentlyContinue | Remove-Item -Force
             Remove-Item (Join-Path $dir 'openssh-msi.sha256') -Force -ErrorAction SilentlyContinue
-            if (-not $NoBundle) {
+            if (-not $NoBundle -and -not $SkipInstall) {
                 $msi = Get-OpenSshMsi $Arch
                 Copy-Item -LiteralPath $msi.Path (Join-Path $dir $msi.Name) -Force
                 [IO.File]::WriteAllText((Join-Path $dir 'openssh-msi.sha256'), "$($msi.Sha256)  $($msi.Name)`n", $utf8)
             }
             $flag = if ($DisablePassword) { ' -DisablePasswordLogin' } else { '' }
-            if (-not $NoBundle) { $flag += ' -Offline' }
+            if ($SkipInstall) { $flag += ' -SkipInstall' } elseif (-not $NoBundle) { $flag += ' -Offline' }
             $bat = @'
 @echo off
 chcp 65001 >nul
@@ -1238,7 +1239,7 @@ pause
         $sudoLine = if ($PasswordlessSudo -and $os -eq 'ubuntu') { "`n  4. 授權此帳號免密碼 sudo (等同 root)；移除時會一併撤銷" }
                     elseif ($os -eq 'windows') { "`n  4. 本機管理員帳號：設定 LocalAccountTokenFilterPolicy=1，讓 SSH 登入取得完整管理員權限 (也適用 SMB/WinRM 等遠端登入；移除時還原原值)" } else { '' }
         $sshdLine = if ($os -eq 'ubuntu' -and $AllowFrom -notmatch '(^|,)\s*Any\s*(,|$)') { "`n  5. sshd 設定：不在允許來源的連線一律不接受密碼登入 (即使 ufw 沒啟用也有效)；移除時還原" } else { '' }
-        $bundleNote = if ($os -eq 'windows' -and -not $NoBundle) { " (若尚未安裝：使用資料夾內附的 Microsoft 官方 OpenSSH 安裝檔 $($msi.Name)，先比對 openssh-msi.sha256 再安裝，不需要網路)" } elseif ($os -eq 'windows') { ' (若尚未安裝：從 Windows Update 下載，PC2 需要能上網)' } else { '' }
+        $bundleNote = if ($os -eq 'windows' -and $SkipInstall) { ' (略過：這台電腦須已裝好 OpenSSH Server，只做下面的設定)' } elseif ($os -eq 'windows' -and -not $NoBundle) { " (若尚未安裝：使用資料夾內附的 Microsoft 官方 OpenSSH 安裝檔 $($msi.Name)，先比對 openssh-msi.sha256 再安裝，不需要網路)" } elseif ($os -eq 'windows') { ' (若尚未安裝：從 Windows Update 下載，PC2 需要能上網)' } else { '' }
         $logLine = if ($os -eq 'windows') { "`n安裝記錄: 每次執行 INSTALL.cmd 都會在這個資料夾留下 pcx-install-日期時間.log (畫面輸出 + 環境與失敗時的診斷資訊，只存在本機)。安裝有問題時，把這個檔案傳給 PC1 判斷。" } else { '' }
         $readme = @"
 這個資料夾是由 pcx 產生，用來讓另一台電腦 (PC1) 透過 SSH 管理這台電腦。內容全部是明文，可直接用文字編輯器檢視。

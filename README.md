@@ -27,7 +27,7 @@ PC2 只開 OpenSSH（不裝 AI、不登入帳號）。PC1 用 `pcx <名稱> "<�
 pcx invite windows                # 或 pcx invite ubuntu
 ```
 
-`invite` 會在目前資料夾產生明文資料夾 `pcx-pc2-windows` / `pcx-pc2-ubuntu`（腳本、你的公鑰 `pcx.pub` 與 `README.txt`，沒有任何編碼）。Windows 版預設把 PC2 視為不能上網：PC1 會從 GitHub 下載 Microsoft 官方的 OpenSSH Server 安裝檔（Win32-OpenSSH MSI，約 7 MB，核對 GitHub 公布的 SHA256 與 Microsoft 數位簽章，快取在 `~\.pcx\cache`）放進資料夾，PC2 安裝時再比對 `openssh-msi.sha256`，完全不需要網路。ARM 版 PC2 加 `-Arch arm64`；PC2 能上網、想用 Windows 內建選用功能時加 `-NoBundle`。加 `-SingleFile` 改產生單一檔案（不內附安裝檔），`-Out <名稱>` 指定輸出名稱。
+`invite` 會在目前資料夾產生明文資料夾 `pcx-pc2-windows` / `pcx-pc2-ubuntu`（腳本、你的公鑰 `pcx.pub` 與 `README.txt`，沒有任何編碼）。Windows 版預設把 PC2 視為不能上網：PC1 會從 GitHub 下載 Microsoft 官方的 OpenSSH Server 安裝檔（Win32-OpenSSH MSI，約 7 MB，核對 GitHub 公布的 SHA256 與 Microsoft 數位簽章，快取在 `~\.pcx\cache`）放進資料夾，PC2 安裝時再比對 `openssh-msi.sha256`，完全不需要網路。ARM 版 PC2 加 `-Arch arm64`；PC2 能上網、想用 Windows 內建選用功能時加 `-NoBundle`；PC2 已裝好 OpenSSH Server、只需設定金鑰與防火牆時加 `-SkipInstall`。加 `-SingleFile` 改產生單一檔案（不內附安裝檔），`-Out <名稱>` 指定輸出名稱。
 
 **2. PC2：把整個資料夾複製過去後執行**
 
@@ -94,7 +94,7 @@ pcx 與安裝腳本遇到自己解決不了的問題時，會印出固定格式�
 | 遠端 MCP | `MCP_NEEDS_USER`、`MCP_NOT_REGISTERED`、`MCP_TEST_FAILED`、`MCP_SCAN_FAILED` |
 | harden / 移除 | `HARDEN_PRECHECK_FAILED`、`HARDEN_NO_ADMIN`、`HARDEN_NO_SUDO`、`HARDEN_FAILED`、`HARDEN_VERIFY_FAILED`、`HARDEN_NOT_EFFECTIVE`、`TEARDOWN_FAILED`、`UNINSTALL_PARTIAL` |
 | 產生安裝資料夾（`pcx invite windows`） | `OPENSSH_MSI_DOWNLOAD_FAILED`、`OPENSSH_MSI_UNTRUSTED` |
-| PC2 安裝（Windows） | `INVALID_ALLOW_FROM`、`WINDOWS_UPDATE_DISABLED`、`WINDOWS_CAPABILITY_QUERY_FAILED`、`WINDOWS_CAPABILITY_QUERY_TIMEOUT`、`OPENSSH_NOT_AVAILABLE`、`OPENSSH_MSI_ARCH_MISMATCH`、`OPENSSH_MSI_HASH_MISMATCH`、`OPENSSH_MSI_MISSING`、`OPENSSH_INSTALL_FAILED`、`OPENSSH_INSTALL_TIMEOUT`、`SSHD_START_FAILED`、`SETUP_UNEXPECTED_ERROR`、`NO_IP_ADDRESS` |
+| PC2 安裝（Windows） | `INVALID_ALLOW_FROM`、`WINDOWS_UPDATE_DISABLED`、`WINDOWS_CAPABILITY_QUERY_FAILED`、`WINDOWS_CAPABILITY_QUERY_TIMEOUT`、`OPENSSH_NOT_AVAILABLE`、`OPENSSH_MSI_ARCH_MISMATCH`、`OPENSSH_MSI_HASH_MISMATCH`、`OPENSSH_MSI_MISSING`、`OPENSSH_NOT_INSTALLED`、`OPENSSH_INSTALL_FAILED`、`OPENSSH_INSTALL_TIMEOUT`、`SSHD_START_FAILED`、`SETUP_UNEXPECTED_ERROR`、`NO_IP_ADDRESS` |
 | PC2 安裝（Ubuntu） | `INVALID_ALLOW_FROM`、`NOT_DEBIAN`、`NO_SYSTEMD`、`APT_FAILED`、`APT_UPGRADE_FAILED`、`SSHD_START_FAILED`、`SUDOERS_INVALID`、`NO_IP_ADDRESS` |
 
 各代碼的說明見 `pcx help errors`。

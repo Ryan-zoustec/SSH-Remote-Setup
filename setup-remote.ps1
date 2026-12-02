@@ -11,7 +11,8 @@ param(
     [Parameter(Mandatory)][string]$PublicKey,   # 公鑰內容，或 .pub 檔路徑
     [string]$AllowFrom = 'LocalSubnet',
     [switch]$DisablePasswordLogin,
-    [switch]$Offline              # pcx invite 內附離線安裝檔時加上：缺少安裝檔就報錯，不改連 Windows Update
+    [switch]$Offline,             # pcx invite 內附離線安裝檔時加上：缺少安裝檔就報錯，不改連 Windows Update
+    [switch]$SkipInstall          # OpenSSH Server 已裝好：完全不做安裝，只設定金鑰、防火牆與 shell
 )
 $ErrorActionPreference = 'Stop'
 
@@ -85,7 +86,7 @@ Write-Diag '環境' {
     "Windows    : $($os.Caption) $($os.Version) (build $($os.BuildNumber)) $($os.OSArchitecture) 語系 $((Get-Culture).Name)"
     "PowerShell : $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))"
     "腳本位置   : $PSCommandPath"
-    "參數       : AllowFrom=$AllowFrom DisablePasswordLogin=$DisablePasswordLogin Offline=$Offline"
+    "參數       : AllowFrom=$AllowFrom DisablePasswordLogin=$DisablePasswordLogin Offline=$Offline SkipInstall=$SkipInstall"
     "已提升權限 : $(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
     Get-Service sshd, wuauserv -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize
     Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Format-Table InterfaceAlias, IPAddress, PrefixLength -AutoSize
@@ -156,6 +157,9 @@ $wuHelp = '這一步要從 Windows Update 下載 OpenSSH Server。若這台電�
 # 1. 安裝並啟動 OpenSSH Server (先記下原本狀態)
 $svcBefore  = Get-Service sshd -ErrorAction SilentlyContinue
 $wasRunning = [bool]($svcBefore -and $svcBefore.Status -eq 'Running')
+if ($SkipInstall -and -not $svcBefore) {
+    Stop-WithErrorRequest 'OPENSSH_NOT_INSTALLED' '指定了略過安裝 (-SkipInstall)，但這台電腦沒有 sshd 服務。' '請先裝好 OpenSSH Server (例如執行 Win32-OpenSSH 的 .msi)，或在 PC1 用 pcx invite windows (不加 -SkipInstall) 產生含安裝檔的資料夾。'
+}
 $msiFile    = Get-ChildItem -LiteralPath $PSScriptRoot -Filter 'OpenSSH-*.msi' -ErrorAction SilentlyContinue | Select-Object -First 1
 $installMethod = $null; $msiProductCode = $null; $fwRuleByInstaller = $false
 if ($svcBefore) {
