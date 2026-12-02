@@ -31,7 +31,7 @@ pcx invite windows                # 或 pcx invite ubuntu
 
 **2. PC2：把整個資料夾複製過去後執行**
 
-- Windows：雙擊 `INSTALL.cmd`，會自動跳出 UAC 要求系統管理員權限（右鍵「以系統管理員身分執行」也可以）。
+- Windows：雙擊 `INSTALL.cmd`，會自動跳出 UAC 要求系統管理員權限（右鍵「以系統管理員身分執行」也可以）。第一次安裝要從 Windows Update 下載 OpenSSH Server，通常 1~5 分鐘，畫面每 30 秒回報一次進度；超過 20 分鐘會停下來並說明原因（多半是沒網路、Windows Update 服務被停用或被 WSUS 擋住）。執行中請勿點選視窗內容，命令視窗的「選取」會讓程式暫停。
 - Ubuntu：`bash install.sh`（會用 sudo 執行）。
 
 畫面最後會印出可直接複製的 `pcx add ...` 指令與 IP。
@@ -93,7 +93,7 @@ pcx 與安裝腳本遇到自己解決不了的問題時，會印出固定格式�
 | 權限與執行 | `NO_ADMIN`、`ADMIN_REQUIRED`、`SUDO_PASSWORD_REQUIRED`、`RUN_TIMEOUT` |
 | 遠端 MCP | `MCP_NEEDS_USER`、`MCP_NOT_REGISTERED`、`MCP_TEST_FAILED`、`MCP_SCAN_FAILED` |
 | harden / 移除 | `HARDEN_PRECHECK_FAILED`、`HARDEN_NO_ADMIN`、`HARDEN_NO_SUDO`、`HARDEN_FAILED`、`HARDEN_VERIFY_FAILED`、`HARDEN_NOT_EFFECTIVE`、`TEARDOWN_FAILED`、`UNINSTALL_PARTIAL` |
-| PC2 安裝（Windows） | `INVALID_ALLOW_FROM`、`WINDOWS_CAPABILITY_QUERY_FAILED`、`OPENSSH_NOT_AVAILABLE`、`OPENSSH_INSTALL_FAILED`、`SSHD_START_FAILED`、`NO_IP_ADDRESS` |
+| PC2 安裝（Windows） | `INVALID_ALLOW_FROM`、`WINDOWS_UPDATE_DISABLED`、`WINDOWS_CAPABILITY_QUERY_FAILED`、`WINDOWS_CAPABILITY_QUERY_TIMEOUT`、`OPENSSH_NOT_AVAILABLE`、`OPENSSH_INSTALL_FAILED`、`OPENSSH_INSTALL_TIMEOUT`、`SSHD_START_FAILED`、`NO_IP_ADDRESS` |
 | PC2 安裝（Ubuntu） | `INVALID_ALLOW_FROM`、`NOT_DEBIAN`、`NO_SYSTEMD`、`APT_FAILED`、`APT_UPGRADE_FAILED`、`SSHD_START_FAILED`、`SUDOERS_INVALID`、`NO_IP_ADDRESS` |
 
 各代碼的說明見 `pcx help errors`。

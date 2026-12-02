@@ -46,17 +46,55 @@ function Stop-WithErrorRequest([string]$code, [string]$problem, [string]$need) {
     exit 1
 }
 
+# 在背景工作中執行，逾時就停下來 (Get/Add-WindowsCapability 在 Windows Update 不通時可能無限期卡在進度條)
+function Invoke-WithTimeout([string]$label, [scriptblock]$block, [object[]]$argList, [int]$timeoutSec) {
+    $job = Start-Job -ScriptBlock $block -ArgumentList $argList
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        while (-not (Wait-Job $job -Timeout 30)) {
+            if ($sw.Elapsed.TotalSeconds -ge $timeoutSec) { return @{ TimedOut = $true } }
+            Write-Host ("  {0} 進行中... 已經過 {1:0} 分 {2:00} 秒 (上限 {3} 分鐘)" -f $label, [math]::Floor($sw.Elapsed.TotalMinutes), $sw.Elapsed.Seconds, [int]($timeoutSec / 60))
+        }
+        $out = Receive-Job $job -ErrorAction Stop
+        return @{ TimedOut = $false; Output = $out }
+    } finally { Remove-Job $job -Force -ErrorAction SilentlyContinue }
+}
+$wuHelp = '這一步要從 Windows Update 下載 OpenSSH Server。請確認：(1) 這台電腦能上網；(2) 服務「Windows Update」(wuauserv) 沒有被停用；(3) 沒有被公司 WSUS / 群組原則擋住 (選用功能無法從 WSUS 取得)。也可以改用「設定 > 系統 > 選用功能 > 新增功能 > OpenSSH 伺服器」手動安裝，或離線安裝 Win32-OpenSSH (github.com/PowerShell/Win32-OpenSSH 的 MSI)，裝好後再重新執行 INSTALL.cmd (會略過下載)。'
+
 # 1. 安裝並啟動 OpenSSH Server (先記下原本狀態)
-try { $cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' | Select-Object -First 1 }
-catch { Stop-WithErrorRequest 'WINDOWS_CAPABILITY_QUERY_FAILED' "無法查詢 Windows 選用功能: $($_.Exception.Message)" '請確認 Windows Update 服務未被停用，並以系統管理員身分執行；重開機後再試。' }
-if (-not $cap) { Stop-WithErrorRequest 'OPENSSH_NOT_AVAILABLE' '這個 Windows 版本找不到 OpenSSH Server 選用功能 (需要 Windows 10 1809 / Server 2019 以上)。' '請升級 Windows，或手動安裝 Win32-OpenSSH 後再重新執行本安裝。' }
-$installedBefore = ($cap.State -eq 'Installed')
 $svcBefore  = Get-Service sshd -ErrorAction SilentlyContinue
 $wasRunning = [bool]($svcBefore -and $svcBefore.Status -eq 'Running')
-if (-not $installedBefore) {
-    Write-Host '安裝 OpenSSH Server ...'
-    try { Add-WindowsCapability -Online -Name $cap.Name | Out-Null }
-    catch { Stop-WithErrorRequest 'OPENSSH_INSTALL_FAILED' "安裝 OpenSSH Server 失敗: $($_.Exception.Message)" '這個功能需要連上 Windows Update。請確認這台電腦能上網、沒有被公司 WSUS/群組原則擋住，稍後重試；離線環境請手動安裝 Win32-OpenSSH。' }
+if ($svcBefore) {
+    # 已經有 sshd 服務 (內建選用功能或 Win32-OpenSSH MSI)：不需要 Windows Update，直接沿用
+    Write-Host 'OpenSSH Server 已安裝，略過下載。'
+    $installedBefore = $true
+} else {
+    $wu = Get-Service wuauserv -ErrorAction SilentlyContinue
+    if ($wu -and $wu.StartType -eq 'Disabled') {
+        Stop-WithErrorRequest 'WINDOWS_UPDATE_DISABLED' 'Windows Update 服務 (wuauserv) 被停用，無法下載 OpenSSH Server，安裝會一直卡住。' $wuHelp
+    }
+    $wsus = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -Name UseWUServer -ErrorAction SilentlyContinue
+    if ($wsus -and $wsus.UseWUServer -eq 1) {
+        Write-Warning '這台電腦的 Windows Update 由 WSUS 管理，下載選用功能可能失敗或卡住。若逾時，請依提示改用手動安裝。'
+    }
+    Write-Host '查詢 OpenSSH Server 選用功能 (可能需要 1~2 分鐘) ...'
+    try {
+        $r = Invoke-WithTimeout '查詢選用功能' { Get-WindowsCapability -Online -Name 'OpenSSH.Server*' | Select-Object -First 1 Name, @{ n = 'State'; e = { [string]$_.State } } } @() 300
+    } catch { Stop-WithErrorRequest 'WINDOWS_CAPABILITY_QUERY_FAILED' "無法查詢 Windows 選用功能: $($_.Exception.Message)" '請確認 Windows Update 服務未被停用，並以系統管理員身分執行；重開機後再試。' }
+    if ($r.TimedOut) { Stop-WithErrorRequest 'WINDOWS_CAPABILITY_QUERY_TIMEOUT' '查詢 Windows 選用功能超過 5 分鐘沒有回應。' $wuHelp }
+    $cap = @($r.Output)[0]
+    if (-not $cap) { Stop-WithErrorRequest 'OPENSSH_NOT_AVAILABLE' '這個 Windows 版本找不到 OpenSSH Server 選用功能 (需要 Windows 10 1809 / Server 2019 以上)。' '請升級 Windows，或手動安裝 Win32-OpenSSH 後再重新執行本安裝。' }
+    $installedBefore = ($cap.State -eq 'Installed')
+    if (-not $installedBefore) {
+        Write-Host '從 Windows Update 下載並安裝 OpenSSH Server (通常 1~5 分鐘，網路慢時更久；請勿點選視窗內容，以免暫停) ...'
+        try {
+            $r = Invoke-WithTimeout '安裝 OpenSSH Server' { param($n) Add-WindowsCapability -Online -Name $n | Out-Null } @($cap.Name) 1200
+        } catch { Stop-WithErrorRequest 'OPENSSH_INSTALL_FAILED' "安裝 OpenSSH Server 失敗: $($_.Exception.Message)" $wuHelp }
+        if ($r.TimedOut) { Stop-WithErrorRequest 'OPENSSH_INSTALL_TIMEOUT' '安裝 OpenSSH Server 超過 20 分鐘仍未完成 (Windows Update 下載卡住)。' $wuHelp }
+    }
+    if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
+        Stop-WithErrorRequest 'OPENSSH_INSTALL_FAILED' '安裝程序已結束，但找不到 sshd 服務。' $wuHelp
+    }
 }
 New-Item -ItemType Directory -Force -Path $sshDir | Out-Null
 
