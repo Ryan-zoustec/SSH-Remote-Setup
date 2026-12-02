@@ -16,7 +16,7 @@ PC2 只開 OpenSSH（不裝 AI、不登入帳號）。PC1 用 `pcx <名稱> "<�
 
 雙擊 `WIZARD.cmd`（或執行 `pcx gui`）會開啟視窗版精靈：左邊是動作按鈕、中間是已註冊電腦清單（連線目標、管理員權限、密碼登入、在線狀態）、下方顯示每一步實際執行的 `pcx` 指令與輸出。執行中視窗不會卡住，可隨時按「停止」。喜歡命令列問答，或視窗開不起來時，改雙擊 `WIZARD-TEXT.cmd`（`pcx wizard`）使用文字版。
 
-兩個版本功能相同：精靈會一步步詢問並代為執行：安裝 pcx、選連線環境、產生安裝資料夾、提示你到 PC2 執行 `INSTALL.cmd`、註冊並測試、詢問是否關閉密碼登入、寫入 `AGENTS.md`。已註冊的電腦也能從選單檢查在線、harden、teardown（要輸入電腦名稱確認）或 forget。精靈不會詢問或儲存任何密碼；PC2 是 Ubuntu 時，精靈會改帶你看 `pcx guide`。
+兩個版本功能相同：精靈會一步步詢問並代為執行：安裝 pcx、選連線環境、產生安裝資料夾、提示你到 PC2 執行 `INSTALL.cmd`、註冊並測試、詢問是否關閉密碼登入、寫入 `AGENTS.md`。已註冊的電腦也能從選單檢查在線、harden、teardown（要輸入電腦名稱確認）或 forget。視窗版另外可管理選取電腦的遠端 MCP（見[使用 PC2 上的 MCP](#使用-pc2-上的-mcp)）。精靈不會詢問或儲存任何密碼；PC2 是 Ubuntu 時，精靈會改帶你看 `pcx guide`。
 
 ### 手動（約 3 步）
 
@@ -141,6 +141,16 @@ pcx mcp test pc2 blender                     # 啟動一次，送 initialize 與
 pcx mcp config pc2 blender                   # 印出 Claude Code / Codex / JSON 設定檔要填的內容 (不會改任何設定檔)
 pcx mcp list                                 # 列出登記；pcx mcp remove pc2 blender 刪除
 ```
+
+**視窗精靈**：在 `pcx gui` 選一台電腦，下方會列出它的 MCP 登記（等同 `pcx mcp list <名稱>`）。左邊「選取電腦的 MCP」有：
+
+- **掃描遠端 MCP**：唯讀掃描（`pcx mcp scan <名稱> -Json`），結果以表格列出；勾選要登記的項目、可改代號，按「登記勾選的項目」後逐一跳出確認視窗。
+- **手動登記 MCP**：輸入代號與 PC2 上的啟動指令，同樣跳出確認視窗。
+- **測試 MCP**：`pcx mcp test`，列出工具數；雙擊清單中的 MCP 也會測試。
+- **複製用戶端設定**：顯示 Claude Code、Codex、JSON 三種寫法，各有「複製」按鈕（`pcx mcp config -Json`，不會改任何設定檔）。
+- **移除 MCP 登記**：確認後執行 `pcx mcp remove`。
+
+登記的確認視窗會顯示電腦、代號、指令與執行權限，預設按鈕是「否」，必須由你親手按「是」才會寫入；精靈的子行程本身不能登記（`pcx mcp add` 在 stdin 被重導時一律拒絕）。
 
 - `scan` 讀取 PC2 上 SSH 帳號自己的 Claude Desktop、Claude Code（含各專案）、Cursor、Windsurf、VS Code、Gemini CLI、Codex 設定檔，不寫入也不啟動任何 MCP。參數疑似含金鑰或 token 的項目以 `***` 隱藏、不能自動登記；環境變數只列名稱，pcx 不會帶入；HTTP 版只列出。在 AI 工具中執行只會列出建議的 `pcx mcp add` 指令。
 - 只能啟動登記過的代號；登記是防誤用的關卡，不是安全邊界（能執行 pcx 的 AI 本來就能在 PC2 下任意指令）。

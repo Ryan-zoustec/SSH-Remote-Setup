@@ -16,7 +16,7 @@ Other docs (Traditional Chinese): [AI-GUIDE.md](AI-GUIDE.md) (rules for AI agent
 
 Double-click `WIZARD.cmd` (or run `pcx gui`) to open the windowed wizard: action buttons on the left, the list of registered hosts in the middle (target, admin rights, password login, online state), and the `pcx` commands each step runs, with their output, at the bottom. The window stays responsive while a step runs, and a Stop button cancels it. If you prefer a command-line Q&A, or the window will not open, double-click `WIZARD-TEXT.cmd` (`pcx wizard`) for the text version.
 
-Both versions do the same things: the wizard asks step by step and runs the commands for you: installing pcx, choosing the network setup, generating the install folder, telling you to run `INSTALL.cmd` on PC2, registering and testing, offering to disable password login, and writing `AGENTS.md`. For hosts already registered, its menu can check whether they are online, harden, teardown (you must type the host name to confirm) or forget them. The wizard never asks for or stores any password. If PC2 runs Ubuntu, the wizard points you to `pcx guide` instead.
+Both versions do the same things: the wizard asks step by step and runs the commands for you: installing pcx, choosing the network setup, generating the install folder, telling you to run `INSTALL.cmd` on PC2, registering and testing, offering to disable password login, and writing `AGENTS.md`. For hosts already registered, its menu can check whether they are online, harden, teardown (you must type the host name to confirm) or forget them. The windowed version can also manage the selected host's remote MCP servers (see below). The wizard never asks for or stores any password. If PC2 runs Ubuntu, the wizard points you to `pcx guide` instead.
 
 ### Manual (about 3 steps)
 
@@ -141,6 +141,16 @@ pcx mcp test pc2 blender                     # start it once, send initialize an
 pcx mcp config pc2 blender                   # print what to put in Claude Code / Codex / JSON config files (changes no files)
 pcx mcp list                                 # list registrations; pcx mcp remove pc2 blender deletes one
 ```
+
+**Windowed wizard**: select a host in `pcx gui` and its MCP registrations appear below the host list (same as `pcx mcp list <name>`). The "MCP for the selected host" buttons on the left are:
+
+- **Scan remote MCP**: read-only scan (`pcx mcp scan <name> -Json`) shown as a table. Tick the entries to register, edit their codes if you like, then press "Register ticked entries"; each one asks for confirmation.
+- **Register MCP by hand**: enter a code and the command to run on PC2; it asks for the same confirmation.
+- **Test MCP**: runs `pcx mcp test` and reports the number of tools. Double-clicking an MCP in the list also tests it.
+- **Copy client config**: shows the Claude Code, Codex and JSON forms, each with a Copy button (`pcx mcp config -Json`; changes no files).
+- **Remove MCP registration**: runs `pcx mcp remove` after you confirm.
+
+The confirmation dialog shows the host, code, command and the account it runs as. Its default button is No, so nothing is registered unless you click Yes yourself. The wizard's child processes cannot register anything, because `pcx mcp add` always refuses when stdin is redirected.
 
 - `scan` reads the SSH account's own Claude Desktop, Claude Code (including per-project), Cursor, Windsurf, VS Code, Gemini CLI and Codex config files on PC2; it writes nothing and starts no MCP server. Entries whose arguments look like keys or tokens are shown as `***` and cannot be registered automatically; environment variables are listed by name only and pcx does not pass them; HTTP entries are only listed. Run inside an AI tool, it only prints suggested `pcx mcp add` commands.
 - Only registered names can be started. Registration guards against mistakes; it is not a security boundary (an AI that can run pcx can already run any command on PC2).
