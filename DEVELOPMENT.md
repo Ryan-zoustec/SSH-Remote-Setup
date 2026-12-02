@@ -32,6 +32,8 @@
 
 `pcx gui`（`WIZARD.cmd` 雙擊啟動）是同一套流程的 WinForms 視窗版，程式在 `pcx-gui.ps1`，由 `pcx.ps1` 以 dot-source 載入，所以直接沿用 `Get-Hosts`、`Get-HostTargets`、`Find-SameHost` 等函式做清單與重複主機防呆。每個步驟一樣以子行程執行 `pcx <功能>`（stdin 立即關閉，`Confirm-Yes` 一律當成「否」，所以 teardown 由視窗先要求輸入名稱再帶 `-Yes`）。子行程輸出不用 `DataReceived` 事件（那在別的執行緒，PowerShell 腳本區塊不能在那裡跑），而是 UI 執行緒上的 `Windows.Forms.Timer` 每 100 ms 輪詢 `ReadLineAsync`，視窗不會凍結；步驟完成後以 continuation 腳本區塊接續下一步。子行程設 `PCX_UTF8_OUT=1`，`pcx.ps1` 開頭據此把 `[Console]::OutputEncoding` 設成 UTF-8，避免沒有主控台視窗時字碼頁不確定造成中文亂碼。`WIZARD.cmd` 用 `start ... -WindowStyle Hidden` 啟動，載入失敗時 `pcx gui` 會跳對話框建議改用 `WIZARD-TEXT.cmd`。
 
+視窗精靈的遠端 MCP：選取電腦後，電腦清單下方的第二個 ListView 直接讀 `hosts.json` 顯示 `mcp` 登記（等同 `pcx mcp list`，不連線）。掃描、測試、設定、移除都以子行程執行 `pcx mcp ...`；掃描與設定加 `-Json`，精靈用 `ConvertFrom-Json` 解析後顯示在表格 / 設定視窗（這兩步以 `Quiet` 執行：輸出不逐行印到輸出區，失敗時才補印）。登記是例外：子行程的 stdin 被重導，`pcx mcp add` 必定拒絕，所以精靈在自己的行程呼叫 `Save-McpEntry`，前面一律先跳 `Confirm-GuiMcpRegister` 確認視窗（內容同 `Register-Mcp`，預設按鈕「否」）。能點按鈕的就是使用者本人，這與終端機輸入 y 等價；AI 不能開精靈（`pcx gui` 在 stdin 被重導時拒絕）。
+
 `pcx invite` 會把 `setup-*` / `remove-*` 原樣複製成「給 PC2 的明文資料夾」（`pcx-pc2-windows` 或 `pcx-pc2-ubuntu`，內含 `pcx.pub`、`INSTALL.cmd` / `install.sh`、`REMOVE.cmd` / `remove.sh`、`README.txt`）。`-SingleFile` 才會產生 base64 內嵌的單一檔案。
 
 ## 3. 架構與資料流
@@ -73,6 +75,7 @@ PC1: AI CLI ──呼叫──> pcx.ps1 ──ssh/scp──> PC2: sshd ──> �
 | `list` / `status` / `clean` | 列出（含連線目標、admin，並標出同一台主機的多個名稱）、平行檢測存活、清理已失效的註冊 |
 | `forget`（舊名 `remove`）/ `teardown` / `uninstall` | 只刪本機註冊、不連 PC2 / 移除遠端存取（同一台的其他名稱先警告確認，成功後一併取消註冊）/ 全部移除（同一台只 teardown 一次） |
 | `agents` | 在 `AGENTS.md` 寫入給 AI 的使用規則 |
+| `mcp scan\|config -Json` | 給視窗精靈：scan 輸出 `{host, os, notes, candidates[{index, name, code, where, status(ok/registered/secret/http/nocommand), display, command, masked, envKeys, registeredAs}]}`，只列出不登記；`command` 只在 `ok` 時提供完整指令（機密項目不外洩）。config 輸出 `{server, claudeCode, codex, json}` |
 | `mcp scan` | 唯讀：把已知 MCP 設定檔 (Claude Desktop、`~/.claude.json` 含 projects、Cursor、Windsurf、VS Code、Gemini CLI、Codex TOML) 以 base64 傳回 PC1 解析，PC2 不需 jq/python；超過 5 MB 略過。參數疑似機密以 `***` 隱藏且不可自動登記，env 只列名稱；組指令時依 PC2 shell 加引號 (`Join-McpCommand`)；登記沿用 `Register-Mcp` 的逐一確認 |
 | `mcp add\|list\|remove\|test\|config\|run` | 遠端 stdio MCP：登記存在 `hosts.json` 的 `<名稱>.mcp.<代號> = {command, added}`；`add` 要人親自輸入 y（stdin 被重導時拒絕，測試用 `PCX_MCP_STDIN=1`）；`test` 送 initialize + tools/list（預設 30 秒，`-RunTimeout` 可調）；`config` 只印設定；`run` 給 MCP 用戶端呼叫 |
 
@@ -170,6 +173,7 @@ PC1: AI CLI ──呼叫──> pcx.ps1 ──ssh/scp──> PC2: sshd ──> �
 - **隔離測試**（避免動到真正的 `~/.ssh`）：先設定 `$env:USERPROFILE` 與 `$env:HOME` 為暫存資料夾，再以 `pwsh -File` 執行；`pcx.ps1` 以 `$HOME` 決定 `~\.pcx` 與 `~\.ssh` 位置。注意 `ssh.exe` 讀的是真正的設定位置。
 - **自動測試**：`pwsh -NoProfile -File tests\duplicate-host.tests.ps1`（隔離 HOME，不連線；涵蓋重複註冊、`list` 標示、teardown 警告、`forget`）。
 - **遠端 MCP 測試**：`pwsh -NoProfile -File tests\mcp.tests.ps1`（隔離 HOME；環境變數 `PCX_SSH_EXE` 指向 `tests\fake-ssh.ps1`，它模擬 ssh 與一個 stdio MCP，不連線）。涵蓋登記與拒絕、scan (各設定檔格式、合併、引號、機密隱藏、唯讀腳本檢查、勾選登記)、stdout 只有 JSON-RPC、中文原樣、結束碼、逾時、連線失敗分類、設定輸出、重新 add 保留登記。`PCX_SSH_EXE` 只影響 `Invoke-Capture` 與 `mcp`，`status` 等平行檢測仍用真的 ssh。
+- **視窗精靈 MCP 測試**：`pwsh -NoProfile -File tests\gui-mcp.tests.ps1`（只在 Windows；同樣隔離 HOME 並用 `fake-ssh.ps1`）。真的建立主視窗，確認視窗換成依序回答的替身，掃描結果 / 用戶端設定對話框由計時器自動操作。涵蓋按鈕啟用狀態、清單切換、確認「否」不登記、掃描勾選改代號登記、機密 / HTTP 不可勾、測試、複製到剪貼簿（會還原原本內容）、移除，以及子行程執行 `pcx mcp add` 必被拒絕。設 `PCX_GUI_SHOT=<png>` 可另存主視窗截圖。
 - **遠端 MCP 尚未實機驗證**：Windows PC2 的 PowerShell 預設 shell (`pwsh -c`) 是否原樣轉送位元組、profile 是否印出文字、用戶端關閉後遠端程序是否結束；Ubuntu 也未測。
 - **語法檢查**：`[System.Management.Automation.Language.Parser]::ParseFile(...)`；`.sh` 轉 LF 後 `bash -n`。
 - **修改腳本後**：`pcx invite` 會讀同資料夾的 `setup-remote.*` / `remove-remote.*`，改完請重新產生 PC2 資料夾；`pcx install` 過的機器需在專案資料夾再執行一次 `pcx install` 同步 `~\.pcx` 的副本（全域指令執行的是 `~\.pcx` 的副本，所以 `install` 會改用目前資料夾的 `pcx.ps1` 當來源；舊版沒有這個行為，需用 `pwsh -NoProfile -File .\pcx.ps1 install`）。

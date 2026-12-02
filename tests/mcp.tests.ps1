@@ -112,6 +112,9 @@ try {
     $srv = if ($json) { $json['mcpServers']['tst-l-fake'] }
     Check 'config: JSON 可解析，以 pwsh 直接呼叫 mcp run' ($r.Code -eq 0 -and $srv -and $srv['command'] -eq 'pwsh' -and ($srv['args'][-3..-1] -join ' ') -eq 'run tst-l fake') $r
     Check 'config: 含 Claude Code 與 Codex 寫法' ($r.Out -match 'claude mcp add tst-l-fake -- pwsh' -and $r.Out -match '\[mcp_servers\.tst-l-fake\]') $r
+    $r = Invoke-Pcx @('mcp', 'config', 'tst-l', 'fake', '-Json')
+    $cj = try { $r.Out | ConvertFrom-Json -AsHashtable } catch { $null }
+    Check 'config -Json: 只輸出 JSON，含三種寫法' ($r.Code -eq 0 -and $cj -and $cj.server -eq 'tst-l-fake' -and $cj.claudeCode -match '^claude mcp add tst-l-fake -- pwsh' -and $cj.codex -match '^\[mcp_servers\.tst-l-fake\]' -and ($cj.json | ConvertFrom-Json -AsHashtable)['mcpServers']['tst-l-fake']['command'] -eq 'pwsh') $r
 
     # --- scan ---
     $log = Join-Path $tmp 'scan-script.txt'
@@ -123,6 +126,12 @@ try {
     Check 'scan: 機密參數與環境變數值不外洩' ($o -notmatch 'sk-abc|ghp_SECRET|"abc"' -and $o -match '--api-key \*\*\*' -and $o -match '需要環境變數: GITHUB_TOKEN' -and $o -match '需要環境變數: DOCS_KEY') $r
     Check 'scan: HTTP 版標示不支援；解析失敗與過大檔案有說明' ($o -match 'HTTP 版 \(https://example.com/mcp\)' -and $o -match '無法解析 .*settings\.json' -and $o -match '超過 5 MB') $r
     Check 'scan: AI 工具中只列出建議指令，不登記' ($o -match "pcx mcp add tst-w blender `"uvx blender-mcp`"" -and $o -notmatch 'pcx mcp add tst-w gh ' -and -not (Get-Reg)['tst-w']['mcp']) $r
+    $r = Invoke-Pcx @('mcp', 'scan', 'tst-w', '-Json') -In "1`n`ny`n" -EnvVars $addEnv
+    $sj = try { $r.Out | ConvertFrom-Json -AsHashtable } catch { $null }
+    $byName = @{}; if ($sj) { foreach ($c in $sj.candidates) { $byName[$c.name] = $c } }
+    Check 'scan -Json: 只輸出 JSON，列出候選與狀態' ($r.Code -eq 0 -and $sj -and $sj.host -eq 'tst-w' -and $byName['blender'].status -eq 'ok' -and $byName['blender'].command -eq 'uvx blender-mcp' -and $byName['gh'].status -eq 'secret' -and $byName['remote'].status -eq 'http' -and $byName['docs'].envKeys -contains 'DOCS_KEY' -and @($sj.notes).Count -ge 2) $r
+    Check 'scan -Json: 不含機密值、機密項目不給完整指令' ($r.Out -notmatch 'sk-abc|ghp_SECRET' -and -not $byName['gh'].command) $r
+    Check 'scan -Json: 即使可互動也不登記' (-not (Get-Reg)['tst-w']['mcp']) $r
     $sent = Get-Content $log -Raw
     Check 'scan: 送到遠端的是唯讀腳本' ($sent -match 'ReadAllBytes' -and $sent -notmatch 'Set-Content|Add-Content|Out-File|Remove-Item|New-Item|Move-Item|Copy-Item|WriteAll|Start-Process|Invoke-Expression') $null
 

@@ -131,6 +131,7 @@ pcx clean                          # 清理遠端存取已不存在的註冊（�
 - 使用者想讓 AI 工具使用 PC2 上的 MCP 時，請使用者**自己**在一般終端機執行 `pcx mcp add <名稱> <代號> "<PC2 上的啟動指令>"`。你不要執行 `pcx mcp add`（在 AI 工具中會被拒絕並提出 `MCP_NEEDS_USER`）。
 - 你可以執行 `pcx mcp scan <名稱>`（唯讀，在 AI 工具中只會列出候選與建議指令）、`pcx mcp list`、`pcx mcp test <名稱> <代號>`、`pcx mcp config <名稱> <代號>`。把 `scan` 列出的候選與建議指令交給使用者，由使用者自己登記；被 `***` 隱藏的參數不要追問或試圖取得原值。不要自己修改 MCP 用戶端的設定檔，把 `config` 的輸出交給使用者。
 - `pcx mcp run` 是給 MCP 用戶端呼叫的入口，不要自己執行。
+- 使用者偏好按鈕操作時，可以建議他雙擊 `WIZARD.cmd`（`pcx gui`），選電腦後用「掃描遠端 MCP」「測試 MCP」「複製用戶端設定」等按鈕；登記一樣要他自己在確認視窗按「是」。
 - `test` 出現 `[hint:MCP_STDOUT_NOISE]` 時，告訴使用者 PC2 的 profile 或 `.bashrc` 有輸出文字，需要使用者決定怎麼處理。
 
 ## 4. 錯誤對照

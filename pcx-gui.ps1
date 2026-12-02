@@ -8,6 +8,8 @@
   - 每一步都用子行程執行 pcx <功能> (子行程 stdin 為空，不會等輸入)，沿用 pcx 原本的檢查與 errorRequest。
   - 會改變 PC2 的動作 (harden / teardown) 先確認；teardown 要輸入電腦名稱確認；同一台主機的重複註冊會提示。
   - 子行程以計時器輪詢輸出，視窗執行中不會凍結；可按「停止」中止。
+  - 遠端 MCP：清單、掃描 (唯讀)、測試、複製用戶端設定、移除都以子行程執行 pcx mcp。
+    登記不經子行程 (子行程的 stdin 被重導，pcx mcp add 會拒絕)：一律跳出確認視窗 (預設「否」)，由使用者本人按「是」才寫入，與終端機輸入 y 等價。
 #>
 if (-not (Get-Command Get-HostTargets -ErrorAction SilentlyContinue) -or -not $PcxSelf) {
     Write-Host '請用 pcx gui 或雙擊 WIZARD.cmd 開啟視窗精靈。'
@@ -87,6 +89,7 @@ function Start-GuiStep([string[]]$argv, [scriptblock]$OnDone, $Ctx) {
     $script:GuiJob = @{
         Proc = $p; Argv = $argv; OnDone = $OnDone; Ctx = $Ctx
         Buf = [Text.StringBuilder]::new()
+        Quiet = ($Ctx -is [hashtable] -and $Ctx.Quiet)
         OutTask = $p.StandardOutput.ReadLineAsync(); ErrTask = $p.StandardError.ReadLineAsync()
     }
     Set-GuiBusy $true "執行中: pcx $shown"
@@ -98,7 +101,7 @@ function Update-GuiStep {
         while ($j[$k] -and $j[$k].IsCompleted) {
             $line = if ($j[$k].IsFaulted) { $null } else { $j[$k].Result }
             if ($null -eq $line) { $j[$k] = $null; break }
-            Add-GuiLog $line
+            if (-not $j.Quiet) { Add-GuiLog $line }
             [void]$j.Buf.AppendLine($line)
             $reader = if ($k -eq 'OutTask') { $j.Proc.StandardOutput } else { $j.Proc.StandardError }
             $j[$k] = $reader.ReadLineAsync()
@@ -109,6 +112,7 @@ function Update-GuiStep {
     $j.Proc.WaitForExit()
     $code = $j.Proc.ExitCode
     $j.Proc.Dispose()
+    if ($j.Quiet -and $code -ne 0) { foreach ($l in ($j.Buf.ToString().TrimEnd() -split "`r?`n")) { Add-GuiLog $l } }
     Add-GuiLog "[結束碼 $code]"
     Set-GuiBusy $false
     Update-GuiHostList
@@ -167,7 +171,7 @@ function Update-GuiHostList {
     }
     $lv.EndUpdate()
     $script:GuiUI.Empty.Visible = ($h.Count -eq 0)
-    Update-GuiButtons
+    Update-GuiMcpList
 }
 function Update-GuiButtons {
     $busy = [bool]$script:GuiJob
@@ -176,7 +180,9 @@ function Update-GuiButtons {
     $script:GuiUI.BtnNew.Enabled    = -not $busy
     $script:GuiUI.BtnStatus.Enabled = -not $busy -and $has
     $script:GuiUI.BtnGuide.Enabled  = -not $busy
-    foreach ($b in 'BtnTest', 'BtnHarden', 'BtnTeardown', 'BtnForget') { $script:GuiUI[$b].Enabled = -not $busy -and $sel }
+    foreach ($b in 'BtnTest', 'BtnHarden', 'BtnTeardown', 'BtnForget', 'BtnMcpScan', 'BtnMcpAdd') { $script:GuiUI[$b].Enabled = -not $busy -and $sel }
+    $mcp = $sel -and [bool](Get-GuiSelectedMcp)
+    foreach ($b in 'BtnMcpTest', 'BtnMcpConfig', 'BtnMcpRemove') { $script:GuiUI[$b].Enabled = -not $busy -and $mcp }
     $script:GuiUI.BtnStop.Enabled   = $busy
 }
 function Set-GuiBusy([bool]$busy, [string]$text = '') {
@@ -228,6 +234,266 @@ function Invoke-GuiForget {
     $n = Get-GuiSelected; if (-not $n) { return }
     if (-not (Ask-GuiYesNo "只刪除 PC1 上 $n 的註冊紀錄?`n`n不會連到 PC2，PC2 的設定 (金鑰、防火牆、SSH) 不會改變。")) { return }
     Start-GuiStep @('forget', $n) { param($code, $text) [void](Show-GuiStepFailure $code $text) }
+}
+
+# ---------------------------------------------------------------------------
+# 遠端 MCP (pcx mcp)：選取的電腦已登記的 MCP 清單與相關動作
+# ---------------------------------------------------------------------------
+function Get-GuiSelectedMcp {
+    $lv = $script:GuiUI.McpList
+    if (-not $lv -or $lv.SelectedItems.Count -eq 0) { return $null }
+    return $lv.SelectedItems[0].Name
+}
+# 等同 pcx mcp list <名稱>：直接讀 hosts.json (不連線)，顯示在下方的 MCP 清單
+function Update-GuiMcpList {
+    $lv = $script:GuiUI.McpList
+    if (-not $lv) { Update-GuiButtons; return }
+    $n = Get-GuiSelected
+    $keep = Get-GuiSelectedMcp
+    $lv.BeginUpdate()
+    $lv.Items.Clear()
+    $hi = if ($n) { (Get-Hosts)[$n] }
+    $reg = if ($hi) { $hi['mcp'] }
+    if ($reg) {
+        foreach ($k in ($reg.Keys | Sort-Object)) {
+            $it = [Windows.Forms.ListViewItem]::new($k)
+            $it.Name = $k
+            [void]$it.SubItems.Add("$($reg[$k]['command'])")
+            [void]$it.SubItems.Add("$($reg[$k]['added'])")
+            [void]$lv.Items.Add($it)
+            if ($k -eq $keep) { $it.Selected = $true }
+        }
+    }
+    $lv.EndUpdate()
+    $script:GuiUI.McpLabel.Text = if (-not $n) { 'MCP 登記：先在上方選一台電腦' }
+                                  elseif (-not $reg -or -not $reg.Count) { "$n 的 MCP 登記：還沒有。可按左邊「掃描遠端 MCP」或「手動登記 MCP」。" }
+                                  else { "$n 的 MCP 登記 ($($reg.Count) 個，等同 pcx mcp list $n)：" }
+    Update-GuiButtons
+}
+# 從子行程輸出取出 JSON (pcx ... -Json)；失敗回傳 $null
+function ConvertFrom-GuiJson([string]$text) {
+    $m = [regex]::Match($text, '(?ms)^\{.*\}')
+    if (-not $m.Success) { return $null }
+    try { return $m.Value | ConvertFrom-Json -AsHashtable -Depth 20 } catch { return $null }
+}
+
+# 登記前的確認視窗 (與 pcx mcp add 顯示的內容相同)；預設按鈕為「否」，必須由使用者親手按「是」。回傳是否已登記
+function Confirm-GuiMcpRegister([string]$name, [string]$code, [string]$command) {
+    $info = (Get-Hosts)[$name]
+    if (-not $info) { Show-GuiMsg "找不到已註冊的電腦 $name。" 'pcx' 'Warning'; return $false }
+    $old = if ($info['mcp'] -and $info['mcp'].ContainsKey($code)) { $info['mcp'][$code]['command'] }
+    $msg = "電腦: $name ($($info.os))`n代號: $code`n指令: $command"
+    if ($old) { $msg += "`n取代: $old" }
+    $msg += "`n`n這個 MCP 會以 $(Get-McpRunAs $info) 的權限在 $name 上執行，AI 工具可以使用它提供的所有工具。只登記你信任的 MCP。`n`n確定登記?"
+    if (-not (Ask-GuiYesNo $msg $false 'Warning')) { Add-GuiLog "未登記 $name/$code (已取消)。"; return $false }
+    Save-McpEntry $name $code $command
+    Add-GuiLog "已登記 $name/$code : $command"
+    return $true
+}
+function Show-GuiMcpRegistered([string]$name, [string[]]$codes) {
+    if (-not $codes.Count) { return }
+    Update-GuiMcpList
+    $lv = $script:GuiUI.McpList
+    foreach ($it in $lv.Items) { $it.Selected = ($it.Name -eq $codes[0]) }
+    Add-GuiLog "下一步：在 MCP 清單選取後按「測試 MCP」確認可用，再按「複製用戶端設定」。"
+    if (Ask-GuiYesNo "已登記 $name/$($codes -join ', ')。`n`n現在測試 $name/$($codes[0]) 嗎? (實際啟動一次，列出工具後結束)") { Invoke-GuiMcpTest }
+}
+
+# 掃描遠端 MCP：pcx mcp scan <名稱> -Json (唯讀)，結果用表格讓使用者勾選、確認後登記
+function Invoke-GuiMcpScan {
+    $n = Get-GuiSelected; if (-not $n) { return }
+    Add-GuiLog "唯讀掃描 $n 上 Claude/Cursor/VS Code/Codex 等的 MCP 設定檔 (不修改 $n、不啟動任何 MCP) ..."
+    Start-GuiStep @('mcp', 'scan', $n, '-Json') {
+        param($code, $text, $ctx)
+        if (Show-GuiStepFailure $code $text) { return }
+        $data = ConvertFrom-GuiJson $text
+        if (-not $data) { Add-GuiLog $text; Show-GuiMsg '無法解讀掃描結果，請看視窗下方的輸出。' 'pcx' 'Warning'; return }
+        foreach ($note in @($data.notes)) { if ($note) { Add-GuiLog "  $note" } }
+        $cands = @($data.candidates)
+        foreach ($c in $cands) { Add-GuiLog ("  [{0}] {1,-16} {2}  {3}" -f $c.index, $c.name, (Get-GuiMcpStatusText $c), $c.display) }
+        if (-not $cands.Count) { Show-GuiMsg "$($ctx.name) 上沒有找到 MCP 設定。`n可按「手動登記 MCP」自己輸入啟動指令。"; return }
+        Show-GuiMcpScanResult $ctx.name $data
+    } @{ name = $n; Quiet = $true }
+}
+function Get-GuiMcpStatusText($c) {
+    switch ($c.status) {
+        'ok'         { $t = '可登記' }
+        'registered' { $t = "已登記為 $(@($c.registeredAs) -join ', ')" }
+        'secret'     { $t = '參數含疑似機密 (已隱藏)，請手動登記' }
+        'http'       { $t = 'HTTP 版，目前不支援' }
+        default      { $t = '沒有 command，略過' }
+    }
+    if (@($c.envKeys).Count) { $t += "；需要環境變數 $(@($c.envKeys) -join ', ') (值未顯示，pcx 不會帶入，請先在 PC2 設定)" }
+    return $t
+}
+function Show-GuiMcpScanResult([string]$name, $data) {
+    $f = [Windows.Forms.Form]::new()
+    $f.Text = "掃描結果 - $name 上的 MCP 設定 (唯讀)"; $f.Font = $GuiFont; $f.AutoScaleMode = 'Dpi'
+    $f.Size = [Drawing.Size]::new(1060, 480); $f.MinimumSize = [Drawing.Size]::new(700, 320)
+    $f.StartPosition = 'CenterParent'; $f.MinimizeBox = $false
+
+    $top = New-GuiLabel ("勾選要登記的項目 (可修改代號)，按「登記勾選的項目」後會逐一顯示確認視窗，由你按「是」才登記。`n灰色的項目不能從這裡登記。" +
+        $(if (@($data.notes).Count) { "`n" + (@($data.notes) -join "`n") } else { '' }))
+    $top.Dock = 'Top'; $top.Padding = [Windows.Forms.Padding]::new(6); $top.MaximumSize = [Drawing.Size]::new(1000, 0)
+
+    $g = [Windows.Forms.DataGridView]::new(); $g.Dock = 'Fill'
+    $g.AllowUserToAddRows = $false; $g.AllowUserToDeleteRows = $false; $g.RowHeadersVisible = $false
+    $g.SelectionMode = 'CellSelect'; $g.AutoSizeRowsMode = 'AllCells'; $g.BackgroundColor = [Drawing.Color]::White
+    $g.DefaultCellStyle.WrapMode = 'True'
+    $colPick = [Windows.Forms.DataGridViewCheckBoxColumn]::new(); $colPick.Name = 'Pick'; $colPick.HeaderText = '登記'; $colPick.Width = 50
+    [void]$g.Columns.Add($colPick)
+    foreach ($c in @(@('Code', '代號', 130), @('McpName', '名稱', 130), @('Command', '指令 (在 PC2 上執行)', 330), @('Note', '說明 / 來源', 400))) {
+        $col = [Windows.Forms.DataGridViewTextBoxColumn]::new(); $col.Name = $c[0]; $col.HeaderText = $c[1]; $col.Width = $c[2]
+        $col.SortMode = 'NotSortable'; $col.ReadOnly = ($c[0] -ne 'Code')
+        [void]$g.Columns.Add($col)
+    }
+    $g.Columns['Note'].AutoSizeMode = 'Fill'
+    foreach ($c in @($data.candidates)) {
+        $ok = ($c.status -eq 'ok')
+        $i = $g.Rows.Add($false, $c.code, $c.name, $c.display, "$(Get-GuiMcpStatusText $c)`n來源: $($c.where)")
+        $row = $g.Rows[$i]; $row.Tag = $c
+        if (-not $ok) { $row.ReadOnly = $true; $row.DefaultCellStyle.ForeColor = [Drawing.Color]::Gray }
+    }
+
+    $row = [Windows.Forms.FlowLayoutPanel]::new(); $row.AutoSize = $true; $row.FlowDirection = 'RightToLeft'; $row.Dock = 'Bottom'
+    $row.Padding = [Windows.Forms.Padding]::new(6)
+    $close = [Windows.Forms.Button]::new(); $close.Text = '關閉'; $close.AutoSize = $true; $close.DialogResult = 'Cancel'
+    $reg = [Windows.Forms.Button]::new(); $reg.Text = '登記勾選的項目...'; $reg.AutoSize = $true
+    $row.Controls.AddRange(@($close, $reg))
+    $f.Controls.Add($g); $f.Controls.Add($top); $f.Controls.Add($row)
+    $f.CancelButton = $close
+
+    $done = [Collections.Generic.List[string]]::new()
+    $reg.Add_Click({
+        [void]$g.EndEdit()
+        $picked = @($g.Rows | Where-Object { -not $_.ReadOnly -and $_.Cells['Pick'].Value -eq $true })
+        if (-not $picked.Count) { [void][Windows.Forms.MessageBox]::Show($f, '請先勾選要登記的項目。', 'pcx'); return }
+        foreach ($r in $picked) {
+            $c = $r.Tag
+            $code = "$($r.Cells['Code'].Value)".Trim()
+            if ($code -notmatch '^[A-Za-z0-9_-]+$') { [void][Windows.Forms.MessageBox]::Show($f, "[$($c.index)] 代號只能用英數字、- 、_：$code", 'pcx', 'OK', 'Warning'); continue }
+            if (Confirm-GuiMcpRegister $name $code $c.command) {
+                $done.Add($code)
+                $r.Cells['Pick'].Value = $false; $r.ReadOnly = $true; $r.DefaultCellStyle.ForeColor = [Drawing.Color]::Gray
+                $r.Cells['Note'].Value = "已登記為 $code`n來源: $($c.where)"
+            }
+        }
+        Update-GuiMcpList
+    })
+    [void]$f.ShowDialog($script:GuiUI.Form)
+    $f.Dispose()
+    Show-GuiMcpRegistered $name @($done)
+}
+
+# 手動登記：輸入代號與 PC2 上的啟動指令 → 確認視窗 → 登記
+function Invoke-GuiMcpAdd {
+    $n = Get-GuiSelected; if (-not $n) { return }
+    $info = (Get-Hosts)[$n]
+    $f = [Windows.Forms.Form]::new()
+    $f.Text = "手動登記 MCP - $n"; $f.Font = $GuiFont; $f.AutoScaleMode = 'Dpi'
+    $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.StartPosition = 'CenterParent'; $f.AutoSize = $true; $f.AutoSizeMode = 'GrowAndShrink'
+    $f.Padding = [Windows.Forms.Padding]::new(12)
+    $t = [Windows.Forms.TableLayoutPanel]::new(); $t.AutoSize = $true; $t.AutoSizeMode = 'GrowAndShrink'; $t.ColumnCount = 2; $t.Location = [Drawing.Point]::new(12, 12)
+    $t.Controls.Add((New-GuiLabel '代號 (英數字、- 、_)'))
+    $tbCode = [Windows.Forms.TextBox]::new(); $tbCode.Width = 200; $tbCode.Margin = [Windows.Forms.Padding]::new(3, 5, 3, 3)
+    $t.Controls.Add($tbCode)
+    $t.Controls.Add((New-GuiLabel "在 $n 上的啟動指令"))
+    $tbCmd = [Windows.Forms.TextBox]::new(); $tbCmd.Width = 480; $tbCmd.Margin = [Windows.Forms.Padding]::new(3, 5, 3, 3)
+    $t.Controls.Add($tbCmd)
+    $shell = if ($info.os -eq 'linux') { 'bash' } else { 'PowerShell' }
+    $note = New-GuiLabel "例如 uvx blender-mcp 或 npx -y @playwright/mcp。指令只能一行，以 $n 的 $shell 執行，必須是 stdio 版 MCP。`n登記前會再顯示一次內容讓你確認。"
+    $note.ForeColor = [Drawing.Color]::DimGray; $note.MaximumSize = [Drawing.Size]::new(680, 0)
+    $t.Controls.Add($note); $t.SetColumnSpan($note, 2)
+    $row = [Windows.Forms.FlowLayoutPanel]::new(); $row.AutoSize = $true; $row.FlowDirection = 'RightToLeft'; $row.Dock = 'Fill'
+    $ok = [Windows.Forms.Button]::new(); $ok.Text = '下一步'; $ok.DialogResult = 'OK'; $ok.AutoSize = $true
+    $no = [Windows.Forms.Button]::new(); $no.Text = '取消'; $no.DialogResult = 'Cancel'; $no.AutoSize = $true
+    $row.Controls.AddRange(@($no, $ok))
+    $t.Controls.Add($row); $t.SetColumnSpan($row, 2)
+    $f.Controls.Add($t); $f.AcceptButton = $ok; $f.CancelButton = $no
+    $f.Add_FormClosing({
+        param($s, $e)
+        if ($f.DialogResult -ne 'OK') { return }
+        $warn = { param($m) [void][Windows.Forms.MessageBox]::Show($f, $m, 'pcx', 'OK', 'Warning'); $e.Cancel = $true }
+        if ($tbCode.Text.Trim() -notmatch '^[A-Za-z0-9_-]+$') { & $warn '代號只能用英數字、- 、_。'; return }
+        if (-not $tbCmd.Text.Trim()) { & $warn '請輸入啟動指令。'; return }
+    })
+    $r = $f.ShowDialog($script:GuiUI.Form)
+    $code = $tbCode.Text.Trim(); $cmd = $tbCmd.Text.Trim()
+    $f.Dispose()
+    if ($r -ne 'OK') { return }
+    if (Confirm-GuiMcpRegister $n $code $cmd) { Show-GuiMcpRegistered $n @($code) }
+}
+
+function Invoke-GuiMcpTest {
+    $n = Get-GuiSelected; $c = Get-GuiSelectedMcp
+    if (-not $n -or -not $c) { return }
+    Start-GuiStep @('mcp', 'test', $n, $c) {
+        param($code, $text, $ctx)
+        if (Show-GuiStepFailure $code $text) { return }
+        $tools = if ($text -match '工具 (\d+) 個') { $Matches[1] } else { '?' }
+        $hint = if ($text -match 'hint:MCP_STDOUT_NOISE') { "`n`n注意：stdout 出現不是 JSON-RPC 的內容，MCP 用戶端可能因此失敗 (詳見下方輸出)。" } else { '' }
+        Show-GuiMsg "$($ctx.name)/$($ctx.code) 測試成功，提供 $tools 個工具 (清單在視窗下方)。$hint`n`n接著可按「複製用戶端設定」。"
+    } @{ name = $n; code = $c }
+}
+
+# 複製用戶端設定：pcx mcp config <名稱> <代號> -Json，分成 Claude Code / Codex / JSON 三段各自複製 (不改任何設定檔)
+function Invoke-GuiMcpConfig {
+    $n = Get-GuiSelected; $c = Get-GuiSelectedMcp
+    if (-not $n -or -not $c) { return }
+    Start-GuiStep @('mcp', 'config', $n, $c, '-Json') {
+        param($code, $text, $ctx)
+        if (Show-GuiStepFailure $code $text) { return }
+        $cfg = ConvertFrom-GuiJson $text
+        if (-not $cfg) { Add-GuiLog $text; Show-GuiMsg '無法解讀設定內容，請看視窗下方的輸出。' 'pcx' 'Warning'; return }
+        Add-GuiLog "已產生 $($cfg.server) 的用戶端設定 (pcx 不會修改任何設定檔)。"
+        Show-GuiMcpConfig $cfg
+    } @{ name = $n; code = $c; Quiet = $true }
+}
+function Show-GuiMcpConfig($cfg) {
+    $f = [Windows.Forms.Form]::new()
+    $f.Text = "MCP 用戶端設定 - $($cfg.server)"; $f.Font = $GuiFont; $f.AutoScaleMode = 'Dpi'
+    $f.Size = [Drawing.Size]::new(900, 640); $f.MinimumSize = [Drawing.Size]::new(600, 480)
+    $f.StartPosition = 'CenterParent'; $f.MinimizeBox = $false
+    $t = [Windows.Forms.TableLayoutPanel]::new(); $t.Dock = 'Fill'; $t.ColumnCount = 2; $t.Padding = [Windows.Forms.Padding]::new(8)
+    [void]$t.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', 100))
+    [void]$t.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('AutoSize'))
+    $intro = New-GuiLabel '按「複製」後貼到對應的 MCP 用戶端。pcx 不會自動修改任何設定檔。'
+    $t.Controls.Add($intro); $t.SetColumnSpan($intro, 2)
+    $script:GuiCfgStatus = New-GuiLabel ''; $script:GuiCfgStatus.ForeColor = [Drawing.Color]::DarkGreen
+    $sections = @(
+        @('Claude Code (在終端機執行這行指令)：', $cfg.claudeCode, 15),
+        @('Codex (貼到 ~/.codex/config.toml)：', $cfg.codex, 25),
+        @('JSON 設定檔 (mcpServers；Claude Desktop、Cursor 等)：', $cfg.json, 60))
+    foreach ($sec in $sections) {
+        $l = New-GuiLabel $sec[0] -Bold
+        $tb = [Windows.Forms.TextBox]::new(); $tb.Multiline = $true; $tb.ReadOnly = $true; $tb.WordWrap = $true; $tb.ScrollBars = 'Vertical'
+        $tb.Font = $GuiFontLog; $tb.BackColor = [Drawing.Color]::White; $tb.Dock = 'Fill'
+        $tb.Text = ("$($sec[1])" -replace "`r?`n", "`r`n")
+        $b = [Windows.Forms.Button]::new(); $b.Text = '複製'; $b.AutoSize = $true; $b.Tag = @{ Text = "$($sec[1])"; What = ($sec[0] -replace ' \(.*$|：$', '') }
+        $b.Add_Click({
+            param($btn)
+            try { [Windows.Forms.Clipboard]::SetText($btn.Tag.Text); $script:GuiCfgStatus.Text = "已複製 $($btn.Tag.What) 的設定。" }
+            catch { $script:GuiCfgStatus.Text = "無法複製到剪貼簿: $($_.Exception.Message)" }
+        })
+        $t.Controls.Add($l); $t.SetColumnSpan($l, 2)
+        [void]$t.RowStyles.Add([Windows.Forms.RowStyle]::new('AutoSize'))
+        $t.Controls.Add($tb); $t.Controls.Add($b)
+        [void]$t.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', $sec[2]))
+    }
+    $t.Controls.Add($script:GuiCfgStatus)
+    $close = [Windows.Forms.Button]::new(); $close.Text = '關閉'; $close.AutoSize = $true; $close.DialogResult = 'Cancel'
+    $t.Controls.Add($close)
+    $f.Controls.Add($t); $f.CancelButton = $close
+    [void]$f.ShowDialog($script:GuiUI.Form)
+    $f.Dispose()
+}
+
+function Invoke-GuiMcpRemove {
+    $n = Get-GuiSelected; $c = Get-GuiSelectedMcp
+    if (-not $n -or -not $c) { return }
+    if (-not (Ask-GuiYesNo "刪除 $n/$c 的 MCP 登記?`n`n只刪 PC1 的紀錄，$n 不會有任何改變。`n記得也從 MCP 用戶端 (Claude Code、Codex 等) 的設定移除 $n-$c。" $false)) { return }
+    Start-GuiStep @('mcp', 'remove', $n, $c) { param($code, $text) [void](Show-GuiStepFailure $code $text) }
 }
 
 # 單行輸入對話框；取消回傳 $null
@@ -512,7 +778,7 @@ function New-GuiMainForm {
     $f = [Windows.Forms.Form]::new()
     $f.Text = 'pcx 精靈 - 讓這台電腦 (PC1) 操作另一台 PC2'
     $f.Font = $GuiFont; $f.AutoScaleMode = 'Dpi'
-    $f.Size = [Drawing.Size]::new(1100, 720); $f.MinimumSize = [Drawing.Size]::new(860, 560)
+    $f.Size = [Drawing.Size]::new(1100, 820); $f.MinimumSize = [Drawing.Size]::new(860, 640)
     $f.StartPosition = 'CenterScreen'
     $script:GuiUI.Form = $f
 
@@ -557,6 +823,12 @@ function New-GuiMainForm {
     & $mk 'BtnHarden'   '關閉密碼登入 (harden)'       { Invoke-GuiHarden }
     & $mk 'BtnTeardown' '移除遠端存取 (teardown)'     { Invoke-GuiTeardown }
     & $mk 'BtnForget'   '只刪本機註冊 (forget)'       { Invoke-GuiForget }
+    $left.Controls.Add((New-GuiLabel '選取電腦的 MCP' -Bold))
+    & $mk 'BtnMcpScan'   '掃描遠端 MCP (唯讀)'        { Invoke-GuiMcpScan }
+    & $mk 'BtnMcpAdd'    '手動登記 MCP...'            { Invoke-GuiMcpAdd }
+    & $mk 'BtnMcpTest'   '測試 MCP (列出工具)'        { Invoke-GuiMcpTest }
+    & $mk 'BtnMcpConfig' '複製用戶端設定'             { Invoke-GuiMcpConfig }
+    & $mk 'BtnMcpRemove' '移除 MCP 登記'              { Invoke-GuiMcpRemove }
     $left.Controls.Add((New-GuiLabel '其他' -Bold))
     & $mk 'BtnStop'     '■ 停止目前的步驟'            { Stop-GuiStep }
     & $mk 'BtnRefresh'  '重新整理清單'                { Update-GuiHostList }
@@ -570,12 +842,23 @@ function New-GuiMainForm {
     foreach ($col in @(@('名稱', 120), @('系統', 80), @('連線目標', 300), @('管理員/sudo', 100), @('密碼登入', 90), @('在線狀態', 260))) {
         [void]$lv.Columns.Add($col[0], $col[1])
     }
-    $lv.Add_SelectedIndexChanged({ Update-GuiButtons })
+    $lv.Add_SelectedIndexChanged({ Update-GuiMcpList })
     $lv.Add_DoubleClick({ if (-not $script:GuiJob) { Invoke-GuiTest } })
     $empty = New-GuiLabel '還沒有註冊任何電腦。按左邊「＋ 新增一台 PC2」開始。'
     $empty.ForeColor = [Drawing.Color]::DimGray; $empty.Dock = 'Top'; $empty.Padding = [Windows.Forms.Padding]::new(8)
-    $split.Panel1.Controls.Add($lv); $split.Panel1.Controls.Add($empty)
-    $script:GuiUI.List = $lv; $script:GuiUI.Empty = $empty; $script:GuiUI.Split = $split
+    # 上半部再分成：電腦清單 (上) + 選取電腦的 MCP 登記 (下)
+    $split2 = [Windows.Forms.SplitContainer]::new(); $split2.Dock = 'Fill'; $split2.Orientation = 'Horizontal'
+    $split2.Panel1.Controls.Add($lv); $split2.Panel1.Controls.Add($empty)
+    $mlv = [Windows.Forms.ListView]::new(); $mlv.Dock = 'Fill'; $mlv.View = 'Details'
+    $mlv.FullRowSelect = $true; $mlv.MultiSelect = $false; $mlv.HideSelection = $false
+    foreach ($col in @(@('代號', 140), @('啟動指令 (在 PC2 上執行)', 520), @('登記時間', 150))) { [void]$mlv.Columns.Add($col[0], $col[1]) }
+    $mlv.Add_SelectedIndexChanged({ Update-GuiButtons })
+    $mlv.Add_DoubleClick({ if (-not $script:GuiJob) { Invoke-GuiMcpTest } })
+    $mlbl = New-GuiLabel 'MCP 登記'; $mlbl.Dock = 'Top'
+    $split2.Panel2.Controls.Add($mlv); $split2.Panel2.Controls.Add($mlbl)
+    $split.Panel1.Controls.Add($split2)
+    $script:GuiUI.List = $lv; $script:GuiUI.Empty = $empty; $script:GuiUI.Split = $split; $script:GuiUI.Split2 = $split2
+    $script:GuiUI.McpList = $mlv; $script:GuiUI.McpLabel = $mlbl
 
     $log = [Windows.Forms.TextBox]::new(); $log.Dock = 'Fill'; $log.Multiline = $true; $log.ReadOnly = $true
     $log.ScrollBars = 'Both'; $log.WordWrap = $false; $log.Font = $GuiFontLog; $log.BackColor = [Drawing.Color]::White
@@ -592,7 +875,11 @@ function New-GuiMainForm {
     # Dock 順序：先加 Fill，再加邊緣的
     $f.Controls.Add($split); $f.Controls.Add($left); $f.Controls.Add($top); $f.Controls.Add($ss)
     # 事件在 Application.Run 期間觸發，此時已離開這個函式，只能透過 $script:GuiUI 取用控制項
-    $f.Add_Shown({ $sp = $script:GuiUI.Split; $sp.SplitterDistance = [int]($sp.Height * 0.42); Start-GuiStartup })
+    $f.Add_Shown({
+        $sp = $script:GuiUI.Split; $sp.SplitterDistance = [int]($sp.Height * 0.58)
+        $sp2 = $script:GuiUI.Split2; $sp2.SplitterDistance = [int]($sp2.Height * 0.55)
+        Start-GuiStartup
+    })
 
     $timer = [Windows.Forms.Timer]::new(); $timer.Interval = 100
     $timer.Add_Tick({
