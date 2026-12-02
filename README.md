@@ -91,6 +91,7 @@ pcx 與安裝腳本遇到自己解決不了的問題時，會印出固定格式�
 |---|---|
 | PC1 連線 | `SSH_CLIENT_MISSING`、`HOST_NOT_REGISTERED`、`DUPLICATE_HOST`、`AUTH_REJECTED`、`UNREACHABLE`、`SSH_NOT_RUNNING`、`DNS_FAILED`、`HOSTKEY_CHANGED`、`KEY_UNREADABLE`、`NETWORK_BLOCKED`、`CONNECT_FAILED` |
 | 權限與執行 | `NO_ADMIN`、`ADMIN_REQUIRED`、`SUDO_PASSWORD_REQUIRED`、`RUN_TIMEOUT` |
+| 遠端 MCP | `MCP_NEEDS_USER`、`MCP_NOT_REGISTERED`、`MCP_TEST_FAILED`、`MCP_SCAN_FAILED` |
 | harden / 移除 | `HARDEN_PRECHECK_FAILED`、`HARDEN_NO_ADMIN`、`HARDEN_NO_SUDO`、`HARDEN_FAILED`、`HARDEN_VERIFY_FAILED`、`HARDEN_NOT_EFFECTIVE`、`TEARDOWN_FAILED`、`UNINSTALL_PARTIAL` |
 | PC2 安裝（Windows） | `INVALID_ALLOW_FROM`、`WINDOWS_CAPABILITY_QUERY_FAILED`、`OPENSSH_NOT_AVAILABLE`、`OPENSSH_INSTALL_FAILED`、`SSHD_START_FAILED`、`NO_IP_ADDRESS` |
 | PC2 安裝（Ubuntu） | `INVALID_ALLOW_FROM`、`NOT_DEBIAN`、`NO_SYSTEMD`、`APT_FAILED`、`APT_UPGRADE_FAILED`、`SSHD_START_FAILED`、`SUDOERS_INVALID`、`NO_IP_ADDRESS` |
@@ -127,6 +128,27 @@ pcx forget pc2                        # 只刪 PC1 本機的註冊紀錄，不�
 - 遠端指令預設最多執行 120 秒（`-RunTimeout` 可調），連線逾時 60 秒（`-Timeout`）。
 - stdin 會被關閉，在等輸入的指令不會卡住，而是回報 `RUN_TIMEOUT`；請用非互動寫法（`apt -y`、`sudo -n`）。
 - 中文 Windows 的輸出若亂碼，加 `-Encoding 950`。
+
+## 使用 PC2 上的 MCP
+
+`pcx mcp` 讓 PC1 的 AI 工具（Claude Code、Codex 等 MCP 用戶端）使用**裝在 PC2 上的 stdio 版 MCP**：pcx 經 SSH 在 PC2 啟動它，把 stdin/stdout 原樣接回 PC1。不開任何連接埠，也不改 PC2 的設定。
+
+```powershell
+pcx mcp scan pc2                             # 唯讀掃描 pc2 已有的 MCP 設定，輸入編號並逐一確認後登記
+pcx mcp add pc2 blender "uvx blender-mcp"   # 或手動登記 (要你在一般終端機親自輸入 y；AI 工具裡會被拒絕)
+pcx mcp test pc2 blender                     # 啟動一次，送 initialize 與 tools/list，列出工具
+pcx mcp config pc2 blender                   # 印出 Claude Code / Codex / JSON 設定檔要填的內容 (不會改任何設定檔)
+pcx mcp list                                 # 列出登記；pcx mcp remove pc2 blender 刪除
+```
+
+- `scan` 讀取 PC2 上 SSH 帳號自己的 Claude Desktop、Claude Code（含各專案）、Cursor、Windsurf、VS Code、Gemini CLI、Codex 設定檔，不寫入也不啟動任何 MCP。參數疑似含金鑰或 token 的項目以 `***` 隱藏、不能自動登記；環境變數只列名稱，pcx 不會帶入；HTTP 版只列出。在 AI 工具中執行只會列出建議的 `pcx mcp add` 指令。
+- 只能啟動登記過的代號；登記是防誤用的關卡，不是安全邊界（能執行 pcx 的 AI 本來就能在 PC2 下任意指令）。
+- MCP 以 SSH 帳號的權限執行：Windows PC2 是**已提升的管理員**，Ubuntu 是安裝時的帳號。只登記你信任的 MCP。
+- 啟動指令用 PC2 的 shell 語法（Windows 是 PowerShell，Ubuntu 是 bash），程式要在 PC2 的 PATH 裡。
+- SSH 啟動的程式看不到 PC2 的桌面。Blender 這類 GUI 軟體要先在 PC2 開好軟體與外掛，MCP 會在 PC2 本機連到外掛的 127.0.0.1 埠。
+- PC2 的 PowerShell profile 或 `.bashrc` 若會印文字，會弄壞 MCP 連線；`pcx mcp test` 會提示 `[hint:MCP_STDOUT_NOISE]`。
+- `forget` / `teardown` / `clean` / `uninstall` 移除電腦時一併刪除它的登記；重新 `pcx add` 同名電腦會保留登記。
+- 只提供 HTTP 的 MCP 目前不支援：需要連接埠轉發，而 pcx 金鑰的 `restrict` 會擋。詳見 `pcx help mcp`。
 
 ## 一鍵移除
 

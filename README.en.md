@@ -91,6 +91,7 @@ Do what the "需要" (need) line says, then continue. An AI agent that sees this
 |---|---|
 | PC1 connection | `SSH_CLIENT_MISSING`, `HOST_NOT_REGISTERED`, `DUPLICATE_HOST`, `AUTH_REJECTED`, `UNREACHABLE`, `SSH_NOT_RUNNING`, `DNS_FAILED`, `HOSTKEY_CHANGED`, `KEY_UNREADABLE`, `NETWORK_BLOCKED`, `CONNECT_FAILED` |
 | Rights and execution | `NO_ADMIN`, `ADMIN_REQUIRED`, `SUDO_PASSWORD_REQUIRED`, `RUN_TIMEOUT` |
+| Remote MCP | `MCP_NEEDS_USER`, `MCP_NOT_REGISTERED`, `MCP_TEST_FAILED`, `MCP_SCAN_FAILED` |
 | harden / removal | `HARDEN_PRECHECK_FAILED`, `HARDEN_NO_ADMIN`, `HARDEN_NO_SUDO`, `HARDEN_FAILED`, `HARDEN_VERIFY_FAILED`, `HARDEN_NOT_EFFECTIVE`, `TEARDOWN_FAILED`, `UNINSTALL_PARTIAL` |
 | PC2 install (Windows) | `INVALID_ALLOW_FROM`, `WINDOWS_CAPABILITY_QUERY_FAILED`, `OPENSSH_NOT_AVAILABLE`, `OPENSSH_INSTALL_FAILED`, `SSHD_START_FAILED`, `NO_IP_ADDRESS` |
 | PC2 install (Ubuntu) | `INVALID_ALLOW_FROM`, `NOT_DEBIAN`, `NO_SYSTEMD`, `APT_FAILED`, `APT_UPGRADE_FAILED`, `SSHD_START_FAILED`, `SUDOERS_INVALID`, `NO_IP_ADDRESS` |
@@ -127,6 +128,27 @@ pcx forget pc2                        # delete only PC1's local registration, wi
 - Remote commands run for at most 120 seconds by default (`-RunTimeout`); the connect timeout is 60 seconds (`-Timeout`).
 - stdin is closed, so a command waiting for input does not hang; it reports `RUN_TIMEOUT` instead. Use non-interactive forms (`apt -y`, `sudo -n`).
 - If output from a Chinese-locale Windows PC2 is garbled, add `-Encoding 950`.
+
+## Using MCP servers on PC2
+
+`pcx mcp` lets AI tools on PC1 (Claude Code, Codex and other MCP clients) use a **stdio MCP server installed on PC2**: pcx starts it over SSH and passes stdin/stdout through unchanged. No port is opened and PC2's settings are not changed.
+
+```powershell
+pcx mcp scan pc2                             # read-only scan of MCP configs already on pc2; pick numbers and confirm each to register
+pcx mcp add pc2 blender "uvx blender-mcp"   # or register by hand (you must type y yourself in a normal terminal; refused inside AI tools)
+pcx mcp test pc2 blender                     # start it once, send initialize and tools/list, list the tools
+pcx mcp config pc2 blender                   # print what to put in Claude Code / Codex / JSON config files (changes no files)
+pcx mcp list                                 # list registrations; pcx mcp remove pc2 blender deletes one
+```
+
+- `scan` reads the SSH account's own Claude Desktop, Claude Code (including per-project), Cursor, Windsurf, VS Code, Gemini CLI and Codex config files on PC2; it writes nothing and starts no MCP server. Entries whose arguments look like keys or tokens are shown as `***` and cannot be registered automatically; environment variables are listed by name only and pcx does not pass them; HTTP entries are only listed. Run inside an AI tool, it only prints suggested `pcx mcp add` commands.
+- Only registered names can be started. Registration guards against mistakes; it is not a security boundary (an AI that can run pcx can already run any command on PC2).
+- The MCP server runs with the SSH account's rights: an **elevated administrator** on Windows PC2, the install account on Ubuntu. Register only servers you trust.
+- Write the start command in PC2's shell syntax (PowerShell on Windows, bash on Ubuntu); the program must be on PC2's PATH.
+- Programs started over SSH cannot see PC2's desktop. For GUI software such as Blender, open the software and its add-on on PC2 first; the MCP server connects to the add-on's 127.0.0.1 port on PC2.
+- If PC2's PowerShell profile or `.bashrc` prints text, it breaks the MCP connection; `pcx mcp test` reports `[hint:MCP_STDOUT_NOISE]`.
+- `forget` / `teardown` / `clean` / `uninstall` delete a host's registrations with it; re-running `pcx add` for the same name keeps them.
+- HTTP-only MCP servers are not supported yet: they need port forwarding, which the `restrict` option on the pcx key blocks. See `pcx help mcp`.
 
 ## Removal
 

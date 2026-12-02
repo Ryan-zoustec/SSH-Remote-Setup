@@ -73,6 +73,8 @@ PC1: AI CLI ──呼叫──> pcx.ps1 ──ssh/scp──> PC2: sshd ──> �
 | `list` / `status` / `clean` | 列出（含連線目標、admin，並標出同一台主機的多個名稱）、平行檢測存活、清理已失效的註冊 |
 | `forget`（舊名 `remove`）/ `teardown` / `uninstall` | 只刪本機註冊、不連 PC2 / 移除遠端存取（同一台的其他名稱先警告確認，成功後一併取消註冊）/ 全部移除（同一台只 teardown 一次） |
 | `agents` | 在 `AGENTS.md` 寫入給 AI 的使用規則 |
+| `mcp scan` | 唯讀：把已知 MCP 設定檔 (Claude Desktop、`~/.claude.json` 含 projects、Cursor、Windsurf、VS Code、Gemini CLI、Codex TOML) 以 base64 傳回 PC1 解析，PC2 不需 jq/python；超過 5 MB 略過。參數疑似機密以 `***` 隱藏且不可自動登記，env 只列名稱；組指令時依 PC2 shell 加引號 (`Join-McpCommand`)；登記沿用 `Register-Mcp` 的逐一確認 |
+| `mcp add\|list\|remove\|test\|config\|run` | 遠端 stdio MCP：登記存在 `hosts.json` 的 `<名稱>.mcp.<代號> = {command, added}`；`add` 要人親自輸入 y（stdin 被重導時拒絕，測試用 `PCX_MCP_STDIN=1`）；`test` 送 initialize + tools/list（預設 30 秒，`-RunTimeout` 可調）；`config` 只印設定；`run` 給 MCP 用戶端呼叫 |
 
 結束碼：`124` 逾時、`255` ssh 連線層失敗、`3` harden 前置條件不足（遠端腳本內）、`1` 一般失敗。
 
@@ -96,6 +98,11 @@ PC1: AI CLI ──呼叫──> pcx.ps1 ──ssh/scp──> PC2: sshd ──> �
 | 同一台主機不重複註冊（`DUPLICATE_HOST`） | teardown 是針對整台主機（金鑰、防火牆、sshd 設定），同一台有兩個名稱時移除其中一個，另一個也會失效。比對依據是 `~/.ssh/config` 區塊的 HostName/Port/User/ProxyJump；同一台分別用 IP 與電腦名稱註冊時偵測不到 |
 | `errorRequest` 固定格式 | 讓 AI 能機器判讀「需要人處理」並停下轉告，不自行繞過 |
 | Windows 預設 shell 一律設定（pwsh 7，沒有就 Windows PowerShell） | 否則 OpenSSH 預設是 cmd.exe，PowerShell 語法會失敗 |
+| 遠端 MCP 採 stdio（`ssh -T <名稱> <指令>`），不做 `ssh -L` 通道 | pcx 金鑰帶 `restrict`，會擋連接埠轉發；stdio 不開埠、不改 PC2、生命週期跟著用戶端。設計評估見 2026-12-01 的評估文件；HTTP 版 MCP 的 `pcx tunnel` 留待之後 |
+| `mcp run` 的 stdin/stdout 直接繼承給 ssh，只重導 stderr | 位元組原樣、即時通過，不經 PowerShell 管線；stderr 即時轉出並留最後 40 行給錯誤分類。stdout 是 JSON-RPC 通道，pcx 的訊息（含 errorRequest）此時一律寫 stderr（`$script:ErrToStderr`） |
+| `mcp run` 不套用 `-RunTimeout` | MCP 是長時間連線；用戶端關閉 stdin 時結束，斷線靠 ServerAlive 偵測 |
+| `mcp add` 需要人確認 | 防誤用的關卡，不是安全邊界：能執行 pcx 的 AI 本來就能在 PC2 下任意指令 |
+| `hosts.json` 以 `ConvertTo-Json -Depth 8` 寫入；重新 `add` 保留 `mcp` | 預設深度 2 會把巢狀的 mcp 登記截斷成字串 |
 
 ## 6. errorRequest 代碼
 
@@ -103,7 +110,7 @@ PC1: AI CLI ──呼叫──> pcx.ps1 ──ssh/scp──> PC2: sshd ──> �
 
 | 來源 | 代碼 |
 |---|---|
-| `pcx.ps1` | `HOST_NOT_REGISTERED` `DUPLICATE_HOST` `SSH_CLIENT_MISSING` `HOSTKEY_CHANGED` `KEY_UNREADABLE` `NETWORK_BLOCKED` `DNS_FAILED` `AUTH_REJECTED` `SSH_NOT_RUNNING` `UNREACHABLE` `CONNECT_FAILED` `SUDO_PASSWORD_REQUIRED` `ADMIN_REQUIRED` `NO_ADMIN` `RUN_TIMEOUT` `HARDEN_PRECHECK_FAILED` `HARDEN_FAILED` `HARDEN_VERIFY_FAILED` `HARDEN_NOT_EFFECTIVE` `INVALID_ALLOW_FROM` `TEARDOWN_FAILED` `UNINSTALL_PARTIAL` |
+| `pcx.ps1` | `HOST_NOT_REGISTERED` `DUPLICATE_HOST` `SSH_CLIENT_MISSING` `HOSTKEY_CHANGED` `KEY_UNREADABLE` `NETWORK_BLOCKED` `DNS_FAILED` `AUTH_REJECTED` `SSH_NOT_RUNNING` `UNREACHABLE` `CONNECT_FAILED` `SUDO_PASSWORD_REQUIRED` `ADMIN_REQUIRED` `NO_ADMIN` `RUN_TIMEOUT` `HARDEN_PRECHECK_FAILED` `HARDEN_FAILED` `HARDEN_VERIFY_FAILED` `HARDEN_NOT_EFFECTIVE` `INVALID_ALLOW_FROM` `TEARDOWN_FAILED` `UNINSTALL_PARTIAL` `MCP_NEEDS_USER` `MCP_NOT_REGISTERED` `MCP_TEST_FAILED` `MCP_SCAN_FAILED`（另有提示 `[hint:MCP_STDOUT_NOISE]`） |
 | `setup-remote.ps1` | `INVALID_ALLOW_FROM` `WINDOWS_CAPABILITY_QUERY_FAILED` `OPENSSH_NOT_AVAILABLE` `OPENSSH_INSTALL_FAILED` `SSHD_START_FAILED` `NO_IP_ADDRESS` |
 | `setup-remote.sh` | `INVALID_ALLOW_FROM` `NOT_DEBIAN` `NO_SYSTEMD` `APT_FAILED` `APT_UPGRADE_FAILED` `SSHD_START_FAILED` `SUDOERS_INVALID` `NO_IP_ADDRESS` |
 | harden 遠端腳本 | `HARDEN_NO_SUDO` `HARDEN_NO_ADMIN` `HARDEN_FAILED`（Ubuntu：`sshd -t` 失敗，已還原） |
@@ -162,6 +169,8 @@ PC1: AI CLI ──呼叫──> pcx.ps1 ──ssh/scp──> PC2: sshd ──> �
 
 - **隔離測試**（避免動到真正的 `~/.ssh`）：先設定 `$env:USERPROFILE` 與 `$env:HOME` 為暫存資料夾，再以 `pwsh -File` 執行；`pcx.ps1` 以 `$HOME` 決定 `~\.pcx` 與 `~\.ssh` 位置。注意 `ssh.exe` 讀的是真正的設定位置。
 - **自動測試**：`pwsh -NoProfile -File tests\duplicate-host.tests.ps1`（隔離 HOME，不連線；涵蓋重複註冊、`list` 標示、teardown 警告、`forget`）。
+- **遠端 MCP 測試**：`pwsh -NoProfile -File tests\mcp.tests.ps1`（隔離 HOME；環境變數 `PCX_SSH_EXE` 指向 `tests\fake-ssh.ps1`，它模擬 ssh 與一個 stdio MCP，不連線）。涵蓋登記與拒絕、scan (各設定檔格式、合併、引號、機密隱藏、唯讀腳本檢查、勾選登記)、stdout 只有 JSON-RPC、中文原樣、結束碼、逾時、連線失敗分類、設定輸出、重新 add 保留登記。`PCX_SSH_EXE` 只影響 `Invoke-Capture` 與 `mcp`，`status` 等平行檢測仍用真的 ssh。
+- **遠端 MCP 尚未實機驗證**：Windows PC2 的 PowerShell 預設 shell (`pwsh -c`) 是否原樣轉送位元組、profile 是否印出文字、用戶端關閉後遠端程序是否結束；Ubuntu 也未測。
 - **語法檢查**：`[System.Management.Automation.Language.Parser]::ParseFile(...)`；`.sh` 轉 LF 後 `bash -n`。
 - **修改腳本後**：`pcx invite` 會讀同資料夾的 `setup-remote.*` / `remove-remote.*`，改完請重新產生 PC2 資料夾；`pcx install` 過的機器需在專案資料夾再執行一次 `pcx install` 同步 `~\.pcx` 的副本（全域指令執行的是 `~\.pcx` 的副本，所以 `install` 會改用目前資料夾的 `pcx.ps1` 當來源；舊版沒有這個行為，需用 `pwsh -NoProfile -File .\pcx.ps1 install`）。
 - **換行**：`.sh` 一律 LF。產生資料夾與 Windows 的 `.cmd`（CRLF）由 `pcx invite` 處理。
