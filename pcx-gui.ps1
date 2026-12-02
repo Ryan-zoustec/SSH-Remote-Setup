@@ -26,6 +26,7 @@ $GuiFontLog  = [Drawing.Font]::new('Consolas', 10)
 $script:GuiJob = $null       # 執行中的子行程
 $script:GuiStatus = @{}      # 名稱 -> 最近一次 pcx status 的結果文字
 $script:GuiUI = @{}          # 主視窗的控制項
+$GuiTitle = 'pcx 精靈 - 讓這台電腦 (PC1) 操作另一台 PC2'   # 防多開時以這個標題找既有視窗
 
 # ---------------------------------------------------------------------------
 # 小工具
@@ -776,7 +777,7 @@ function Complete-GuiAgents([string]$name) {
 # ---------------------------------------------------------------------------
 function New-GuiMainForm {
     $f = [Windows.Forms.Form]::new()
-    $f.Text = 'pcx 精靈 - 讓這台電腦 (PC1) 操作另一台 PC2'
+    $f.Text = $GuiTitle
     $f.Font = $GuiFont; $f.AutoScaleMode = 'Dpi'
     $f.Size = [Drawing.Size]::new(1100, 820); $f.MinimumSize = [Drawing.Size]::new(860, 640)
     $f.StartPosition = 'CenterScreen'
@@ -915,7 +916,63 @@ function Start-GuiStartup {
     }
 }
 
+# ---------------------------------------------------------------------------
+# 防多開：同一個使用者在同一個 Windows 工作階段只開一個精靈
+# ---------------------------------------------------------------------------
+# 具名 Mutex 用 Local\ 命名空間 (每個登入工作階段各自獨立) 再加上使用者 SID：
+# 遠端桌面 / 快速切換使用者的另一個工作階段、或另一個使用者，各自可以開自己的精靈，不會互相擋住。
+# Mutex 由作業系統管理：精靈當掉或被工作管理員結束時鎖會自動釋放，下次一定能開。
+if (-not ('PcxGui.Win32' -as [type])) {
+    Add-Type -Namespace PcxGui -Name Win32 -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+[DllImport("user32.dll")] public static extern IntPtr GetLastActivePopup(IntPtr h);
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+'@
+}
+
+function Get-GuiMutexName {
+    "Local\pcx-gui-$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"
+}
+
+# 取得單一實例鎖：成功回傳 Mutex (結束時要 ReleaseMutex)，已有精靈在執行則回傳 $null。
+# 前一個持有者異常結束、而 Mutex 還有其他 handle 時，WaitOne 會擲出 AbandonedMutexException；此時鎖已歸本行程，視為成功。
+function Enter-GuiSingleInstance([string]$name = (Get-GuiMutexName)) {
+    $m = [Threading.Mutex]::new($false, $name)
+    try { if ($m.WaitOne(0)) { return $m } }
+    catch [Threading.AbandonedMutexException] { return $m }
+    $m.Dispose()
+    return $null
+}
+
+# 把既有的精靈視窗帶到前景 (最小化時先還原；開著對話框時帶到該對話框)。
+# 前一個精靈可能還在啟動、視窗尚未出現，所以等一下再放棄。找到回傳 $true。
+function Show-GuiExistingInstance([string]$title = $GuiTitle, [int]$waitMs = 5000) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $h = [PcxGui.Win32]::FindWindow([NullString]::Value, $title)
+        if ($h -ne [IntPtr]::Zero) {
+            if ([PcxGui.Win32]::IsIconic($h)) { [void][PcxGui.Win32]::ShowWindow($h, 9) }   # SW_RESTORE
+            $pop = [PcxGui.Win32]::GetLastActivePopup($h)
+            if ($pop -eq [IntPtr]::Zero) { $pop = $h }
+            [void][PcxGui.Win32]::SetForegroundWindow($pop)
+            return $true
+        }
+        if ($sw.ElapsedMilliseconds -ge $waitMs) { return $false }
+        Start-Sleep -Milliseconds 200
+    }
+}
+
 try {
+    $script:GuiMutex = Enter-GuiSingleInstance
+    if (-not $script:GuiMutex) {
+        # 精靈已經開著：帶到前景後結束，不再開第二個視窗
+        if (-not (Show-GuiExistingInstance)) {
+            [void][Windows.Forms.MessageBox]::Show('pcx 視窗精靈已經開著了 (可能在工作列或其他視窗後面)。', 'pcx', 'OK', 'Information')
+        }
+        exit 0
+    }
     $mainForm = New-GuiMainForm
     [Windows.Forms.Application]::Run($mainForm)
     exit 0
@@ -924,4 +981,9 @@ try {
     try { [void][Windows.Forms.MessageBox]::Show("視窗精靈發生錯誤，可改用文字版精靈 (WIZARD-TEXT.cmd 或 pcx wizard)。`n`n$err", 'pcx', 'OK', 'Error') }
     catch { Write-Host $err }
     exit 1
+} finally {
+    if ($script:GuiMutex) {
+        try { $script:GuiMutex.ReleaseMutex() } catch { }
+        $script:GuiMutex.Dispose()
+    }
 }
