@@ -15,8 +15,12 @@
   pcx get <名稱> <遠端路徑> <本機路徑>  下載檔案或資料夾
   pcx harden <名稱>                    確認金鑰可用後，關閉 PC2 的密碼登入 (只留金鑰)
   pcx list                             列出已註冊的電腦 (含連線目標與 admin 狀態)
-  pcx forget <名稱>                    只刪 PC1 本機的註冊紀錄，不連到 PC2 (舊名 pcx remove 仍可用)
-  pcx status [名稱]                    檢測已註冊的電腦是否存活 (平行檢測，約 5 秒內完成；有離線時結束碼為 1)
+  pcx forget <名稱>                    只刪 PC1 本機的註冊紀錄，不連到 PC2 (會先列出並確認，-Yes 略過；舊名 pcx remove 仍可用)
+  pcx status [名稱]                    檢測已註冊的電腦是否存活 (平行檢測；連不上的會自動診斷原因，例如 22 埠被擋、sshd 沒跑、IP 變了；有離線時結束碼為 1)
+  pcx status <名稱> -Scan              另外掃描同網段，找 IP 變動後的同一台電腦 (比對 MAC / 電腦名稱)
+  pcx doctor <名稱>                    完整診斷：網路 + (連得上時) PC2 的 sshd 服務、防火牆規則、封鎖規則、金鑰 (唯讀)
+  pcx repair <名稱>                    修復 PC2 上可安全修復的項目 (開機自動啟動、防火牆規則等，先列出並確認)；連不上時請到 PC2 執行 REPAIR.cmd
+  pcx version                          已安裝的 pcx 與專案資料夾是否一致 (git pull 後忘了 pcx install 會提示)
   pcx clean                            一鍵清理：取消註冊「遠端存取已不存在」的電腦 (離線的預設保留，加 -IncludeOffline 才一併清)
   pcx teardown <名稱>                  一鍵移除 PC2 上的遠端存取 (金鑰、防火牆、SSH 設定都還原)，並取消註冊
   pcx uninstall -All -Yes              一鍵全部移除：所有 PC2 的遠端存取 + PC1 上的 pcx 與金鑰
@@ -62,7 +66,8 @@ param(
     [switch]$IncludeOffline,
     [switch]$Yes,
     [switch]$Force,
-    [switch]$Json
+    [switch]$Json,
+    [switch]$Scan
 )
 $ErrorActionPreference = 'Stop'
 # 視窗精靈 (pcx gui) 以子行程呼叫 pcx 並用 UTF-8 讀取輸出；沒有主控台視窗時預設字碼頁不可靠，所以由它設定這個環境變數
@@ -73,7 +78,7 @@ $HostsFile  = Join-Path $PcxDir 'hosts.json'
 $SshDir     = Join-Path $HOME '.ssh'
 $SshConfig  = Join-Path $SshDir 'config'
 $DefaultKey = Join-Path $SshDir 'id_ed25519_pcx'
-$Verbs      = 'install', 'add', 'run', 'put', 'get', 'harden', 'list', 'status', 'clean', 'remove', 'forget', 'teardown', 'uninstall', 'invite', 'agents', 'help', 'guide', 'wizard', 'gui', 'mcp'
+$Verbs      = 'install', 'add', 'run', 'put', 'get', 'harden', 'list', 'status', 'clean', 'remove', 'forget', 'teardown', 'uninstall', 'invite', 'agents', 'help', 'guide', 'wizard', 'gui', 'mcp', 'doctor', 'repair', 'version'
 
 # ---------------------------------------------------------------------------
 # errorRequest：pcx 無法自行解決時，輸出固定格式的區塊，請使用者(或 AI 轉告使用者)處理
@@ -127,6 +132,8 @@ function Get-Hosts {
 }
 function Save-Hosts($h) {
     New-Item -ItemType Directory -Force -Path $PcxDir | Out-Null
+    # 每次寫入前留一份上一版 (hosts.json.bak)，誤刪註冊時可以從這裡找回
+    if (Test-Path $HostsFile) { Copy-Item -LiteralPath $HostsFile -Destination "$HostsFile.bak" -Force -ErrorAction SilentlyContinue }
     # -Depth：預設只有 2 層，會把 mcp 登記 (名稱 > mcp > 代號 > 欄位) 截斷成字串
     $h | ConvertTo-Json -Depth 8 | Set-Content $HostsFile -Encoding utf8NoBOM
 }
@@ -321,9 +328,12 @@ $StateLabel = @{
 }
 # 同時檢測多台 (平行)，回傳 Name / State / Ms / Detail
 function Test-Hosts([string[]]$names, [int]$timeout) {
+    $l = Get-SshLaunch
     $names | ForEach-Object -ThrottleLimit 8 -Parallel {
         $sw = [Diagnostics.Stopwatch]::StartNew()
-        $o = (& ssh -o BatchMode=yes -o ConnectTimeout=$using:timeout $_ 'echo pcx-ok' 2>&1 | ForEach-Object { $_.ToString() }) -join ' '
+        $launch = $using:l
+        $exe = $launch.Exe; $pre = @($launch.Pre)
+        $o = (& $exe @pre -o BatchMode=yes -o ConnectTimeout=$using:timeout $_ 'echo pcx-ok' 2>&1 | ForEach-Object { $_.ToString() }) -join ' '
         $code = $LASTEXITCODE
         $sw.Stop()
         $state = if ($code -eq 0 -and $o -match 'pcx-ok') { 'online' }
@@ -346,9 +356,10 @@ function Get-HostTargets {
     $txt = Get-Content $SshConfig -Raw
     if (-not $txt) { return $map }
     foreach ($m in [regex]::Matches($txt, '(?ms)^# >>> pcx (\S+) >>>\r?\n(.*?)^# <<< pcx \1 <<<')) {
-        $t = @{ host = ''; user = ''; port = '22'; jump = '' }
+        $t = @{ host = ''; user = ''; port = '22'; jump = ''; key = '' }
         foreach ($line in ($m.Groups[2].Value -split '\r?\n')) {
             if     ($line -match '^\s*HostName\s+(\S+)')  { $t.host = $Matches[1].ToLower() }
+            elseif ($line -match '^\s*IdentityFile\s+"?([^"]+)"?\s*$') { $t.key = $Matches[1] }
             elseif ($line -match '^\s*User\s+(\S+)')      { $t.user = $Matches[1] }
             elseif ($line -match '^\s*Port\s+(\d+)')      { $t.port = $Matches[1] }
             elseif ($line -match '^\s*ProxyJump\s+(\S+)') { $t.jump = $Matches[1].ToLower() }
@@ -381,6 +392,301 @@ function Confirm-Yes([string]$prompt) {
     $v = Read-Host $prompt
     return ("$v" -match '^[yY]')
 }
+# ---------------------------------------------------------------------------
+# 移除註冊前的提示與復原：forget / clean / teardown 會先印出「會刪掉什麼」，刪掉後印出一行復原指令，
+# 並把被刪的紀錄附加到 ~\.pcx\removed.jsonl (誤刪時可查回 IP、帳號與 MCP 登記)。
+# MCP 登記不會自動恢復：依規則必須由使用者本人重新 pcx mcp add。
+# ---------------------------------------------------------------------------
+function Get-RestoreLines([string]$name, $t, $info) {
+    if ((-not $t -or -not $t.host) -and $info -and $info.addr) { $t = New-HostTarget $info.addr $info.user $info.port '' }
+    $lines = @()
+    if ($t -and $t.host) {
+        $cmd = "pcx add $name $(if ($t.user) { "$($t.user)@$($t.host)" } else { $t.host })"
+        if ($t.port -and "$($t.port)" -ne '22') { $cmd += " -Port $($t.port)" }
+        if ($t.jump) { $cmd += " -Jump $($t.jump)" }
+        if ($t.key -and (($t.key -replace '\\', '/') -ne ($DefaultKey -replace '\\', '/'))) { $cmd += " -Key `"$($t.key)`"" }
+        $lines += $cmd
+    }
+    if ($info -and $info['mcp']) {
+        foreach ($k in ($info['mcp'].Keys | Sort-Object)) { $lines += "pcx mcp add $name $k '$(([string]$info['mcp'][$k]['command']) -replace "'", "''")'" }
+    }
+    return $lines
+}
+# 印出「將移除」的內容 (含 MCP 登記)
+function Show-RemovalPreview([string[]]$names) {
+    $h = Get-Hosts; $tg = Get-HostTargets
+    foreach ($n in $names) {
+        $t = $tg[$n]; $info = $h[$n]
+        $tgt = if ($t -and $t.host) { Format-Target $t } elseif ($info -and $info.addr) { $info.addr } else { '(連線目標不明)' }
+        $mcp = if ($info -and $info['mcp'] -and $info['mcp'].Count) { "，MCP 登記: $(@($info['mcp'].Keys | Sort-Object) -join ', ')" } else { '' }
+        Write-Host "  - $n ($tgt$mcp)"
+    }
+}
+# 移除前呼叫：記錄到 removed.jsonl，回傳每台的復原指令
+function Save-RemovedRecord([string[]]$names, [string]$reason) {
+    $h = Get-Hosts; $tg = Get-HostTargets
+    $out = [ordered]@{}
+    foreach ($n in $names) {
+        $lines = @(Get-RestoreLines $n $tg[$n] $h[$n])
+        $out[$n] = $lines
+        $rec = [ordered]@{ time = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); reason = $reason; name = $n; target = $tg[$n]; info = $h[$n]; restore = $lines }
+        try {
+            New-Item -ItemType Directory -Force -Path $PcxDir | Out-Null
+            Add-Content -LiteralPath (Join-Path $PcxDir 'removed.jsonl') -Value ($rec | ConvertTo-Json -Depth 8 -Compress) -Encoding utf8NoBOM
+        } catch { }
+    }
+    return $out
+}
+function Write-RestoreHint($restore) {
+    foreach ($n in $restore.Keys) {
+        $lines = @($restore[$n])
+        if (-not $lines.Count) { continue }
+        Write-Host "若是誤刪 $n，用這一行復原 (金鑰仍在 PC2 上時不需要密碼): $($lines[0])" -ForegroundColor Cyan
+        if ($lines.Count -gt 1) {
+            Write-Host "  $n 的 MCP 登記也一併刪除了；需要時請由你本人在終端機重新登記:" -ForegroundColor Cyan
+            foreach ($l in $lines[1..($lines.Count - 1)]) { Write-Host "    $l" -ForegroundColor Cyan }
+        }
+    }
+    if ($restore.Count) { Write-Host "(所有移除紀錄: $(Join-Path $PcxDir 'removed.jsonl')；上一版註冊檔: $HostsFile.bak)" -ForegroundColor DarkGray }
+}
+
+# ---------------------------------------------------------------------------
+# 連線診斷 (只在 PC1 上做，不需要登入 PC2)：ping、ARP、TCP 連接埠、電腦名稱與 MAC 位址比對
+# ---------------------------------------------------------------------------
+function Test-TcpPort([string]$addr, [int]$port, [int]$ms = 3000) {
+    # Windows 收到 RST 會重試約 1~2 秒才回報拒絕，所以逾時不能設太短，否則「拒絕」會被誤判成「逾時」
+    $c = [Net.Sockets.TcpClient]::new()
+    try {
+        if (-not $c.ConnectAsync($addr, $port).Wait($ms)) { return 'timeout' }
+        return 'open'
+    } catch {
+        $e = $_.Exception
+        while ($e -and $e -isnot [Net.Sockets.SocketException]) { $e = $e.InnerException }
+        $code = if ($e) { [string]$e.SocketErrorCode } else { '' }
+        if ($code -eq 'ConnectionRefused') { return 'refused' }
+        if ($code -in 'HostUnreachable', 'NetworkUnreachable', 'HostDown') { return 'unreachable' }
+        if ($code -eq 'TimedOut') { return 'timeout' }
+        return 'error'
+    } finally { $c.Dispose() }
+}
+function Resolve-PcxAddr([string]$h, [int]$ms = 2000) {
+    $ip = $null
+    if ([Net.IPAddress]::TryParse($h, [ref]$ip)) { return @($ip.ToString()) }
+    try {
+        $t = [Net.Dns]::GetHostAddressesAsync($h)
+        if ($t.Wait($ms)) { return @($t.Result | Where-Object { $_.AddressFamily -eq 'InterNetwork' } | ForEach-Object { $_.ToString() }) }
+    } catch { }
+    return @()
+}
+# 區網鄰居表 (ARP) 裡這個 IP 的 MAC；沒有或已失效回傳 $null
+function Get-PcxNeighbor([string]$ip) {
+    if ($env:PCX_NO_ARP -or -not (Get-Command Get-NetNeighbor -ErrorAction SilentlyContinue)) { return $null }
+    $n = Get-NetNeighbor -IPAddress $ip -ErrorAction SilentlyContinue |
+        Where-Object { $_.LinkLayerAddress -and $_.LinkLayerAddress -notmatch '^(00-)+00$' -and [string]$_.State -notin 'Unreachable', 'Incomplete' } | Select-Object -First 1
+    if ($n) { return [pscustomobject]@{ Mac = ([string]$n.LinkLayerAddress).ToUpper(); State = [string]$n.State } }
+    return $null
+}
+function Find-IpByMac([string]$mac) {
+    if (-not $mac -or $env:PCX_NO_ARP -or -not (Get-Command Get-NetNeighbor -ErrorAction SilentlyContinue)) { return @() }
+    @(Get-NetNeighbor -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { ([string]$_.LinkLayerAddress).ToUpper() -eq $mac.ToUpper() -and [string]$_.State -notin 'Unreachable', 'Incomplete' } | ForEach-Object { $_.IPAddress } | Select-Object -Unique)
+}
+function Test-PcxPing([string]$ip) {
+    if ($env:PCX_NO_PING) { return $false }
+    try { return [bool](Test-Connection -TargetName $ip -Count 1 -TimeoutSeconds 1 -Quiet -ErrorAction SilentlyContinue) } catch { return $false }
+}
+# 診斷一台連不上 (或 SSH 失敗) 的電腦，回傳要印出的提示行 (每行以 [diag:代碼] 開頭)
+function Get-NetDiag([string]$name, [string]$state, [string]$detail) {
+    $t = (Get-HostTargets)[$name]; $info = (Get-Hosts)[$name]
+    if ((-not $t -or -not $t.host) -and $info -and $info.addr) { $t = New-HostTarget $info.addr $info.user $info.port '' }
+    if (-not $t -or -not $t.host) { return @("[diag:NO_TARGET] ~/.ssh/config 裡找不到 $name 的連線設定 (pcx 區塊不見了)。請用 pcx add $name <帳號>@<IP> 重新註冊 (MCP 登記會保留)。") }
+    if ($t.jump) { return @("[diag:VIA_JUMP] $name 經跳板機 $($t.jump) 連線，PC1 無法直接檢測；請先確認跳板機在線，再到跳板機上檢查 $($t.host):$($t.port)。") }
+    $port = [int]$t.port
+    $lines = @()
+    if ($detail -match 'REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed') {
+        return @("[diag:HOSTKEY_CHANGED] $name 的主機金鑰和先前記錄的不同 (重裝 OpenSSH、重灌，或連到了另一台電腦)。確認是同一台後，在 PC1 執行 ssh-keygen -R $($t.host) 再 pcx status $name。")
+    }
+    $ips = @(Resolve-PcxAddr $t.host)
+    if (-not $ips.Count) { return @("[diag:DNS] 解析不到 $($t.host)。請改用 IP 註冊 (pcx add $name <帳號>@<IP>)。") }
+    $ip = $ips[0]
+    $tcp = Test-TcpPort $ip $port
+    if ($tcp -eq 'open') {
+        if ($state -eq 'key-rejected') {
+            $lines += "[diag:KEY_REJECTED] $ip`:$port 有 sshd 回應，但拒絕了 PC1 的金鑰：PC2 上的 pcx 金鑰被移除 (例如重裝 OpenSSH 後還沒執行 INSTALL.cmd)，或註冊的帳號不對 ($($t.user))。請在 PC2 執行安裝資料夾裡的 INSTALL.cmd (或 REPAIR.cmd 檢查)。"
+        } elseif ($state -ne 'online') {
+            $lines += "[diag:SSH_HANDSHAKE] $ip`:$port 連得上，但 SSH 交握失敗 (那個埠可能不是 sshd，或 sshd 異常)。請在 PC2 執行 REPAIR.cmd 診斷。"
+        }
+        return $lines
+    }
+    if ($tcp -eq 'refused') {
+        return @("[diag:PORT_CLOSED] $ip 在線，但 $port 埠沒有程式在等待連線：sshd 服務停止、服務登記不見了 (例如執行過 sc.exe delete sshd) 或啟動失敗。請在 PC2 執行 REPAIR.cmd，選 1 自動修復 (服務登記遺失會自動補回)。")
+    }
+    # 逾時 / 不通：分辨「主機在線但埠被擋」與「主機不見了」
+    $ping = Test-PcxPing $ip
+    $nb = Get-PcxNeighbor $ip
+    $alive = $ping -or ($nb -and $nb.State -in 'Reachable', 'Delay', 'Probe', 'Permanent')
+    $how = @(if ($ping) { 'ping 有回應' }; if ($nb -and $nb.State -ne 'Stale') { "區網 ARP 有回應 (MAC $($nb.Mac))" }) -join '、'
+    if ($alive) {
+        $lines += "[diag:PORT_FILTERED] $ip 在線 ($how)，但 $port 埠沒有回應 (逾時)：多半是 PC2 的防火牆擋下。常見原因：pcx 的防火牆規則被停用、規則只套用在「私人」網路而 PC2 目前的網路被設成「公用」、規則的來源限制不包含 PC1，或有封鎖規則蓋過允許規則。請在 PC2 執行 REPAIR.cmd，它會指出是哪一項並可自動修復。"
+        if ($info -and $info.mac -and $nb -and $nb.Mac -ne $info.mac) {
+            $lines += "[diag:IP_CHANGED] 注意: $ip 現在的 MAC ($($nb.Mac)) 和註冊時 ($($info.mac)) 不同，這個 IP 可能已經是另一台電腦。"
+        }
+    } else {
+        $lines += "[diag:NO_RESPONSE] $ip 完全沒有回應 (ping、ARP、$port 埠都沒有)：PC2 關機/睡眠、換了網路，或 IP 變了。(Windows 預設不回應 ping，所以這裡只能當參考)"
+    }
+    # 找可能的新 IP：電腦名稱解析、MAC 位址
+    $cands = [ordered]@{}
+    if ($info -and $info.computer) {
+        foreach ($x in @(Resolve-PcxAddr $info.computer)) { if ($x -ne $ip) { $cands[$x] = "電腦名稱 $($info.computer)" } }
+    }
+    if ($info -and $info.mac) {
+        foreach ($x in @(Find-IpByMac $info.mac)) { if ($x -ne $ip) { $cands[$x] = $(if ($cands[$x]) { $cands[$x] + ' 與 MAC 相同' } else { "MAC $($info.mac) 相同" }) } }
+    }
+    foreach ($x in $cands.Keys) {
+        $lines += "[diag:IP_CHANGED] $name 可能換了 IP: $x (依$($cands[$x]))。確認後重新註冊: $(@(Get-RestoreLines $name (New-HostTarget $x $t.user $t.port '') $null)[0]) (MCP 登記會保留)"
+    }
+    if (-not $cands.Count -and $ip -match '^\d+\.\d+\.\d+\.\d+$' -and -not $Scan) {
+        $lines += "[diag:SCAN_HINT] 若懷疑 IP 變了，可掃描同網段找開著 $port 埠的電腦: pcx status $name -Scan"
+    }
+    return $lines
+}
+# 掃描註冊 IP 所在的 /24 網段，找開著 SSH 埠的電腦，並用 MAC / 電腦名稱比對是不是同一台
+function Invoke-SubnetScan([string]$name) {
+    $t = (Get-HostTargets)[$name]; $info = (Get-Hosts)[$name]
+    if ((-not $t -or -not $t.host) -and $info -and $info.addr) { $t = New-HostTarget $info.addr $info.user $info.port '' }
+    $ip = if ($t -and $t.host) { @(Resolve-PcxAddr $t.host)[0] } else { $null }
+    if (-not $ip -or $ip -notmatch '^(\d+\.\d+\.\d+)\.\d+$' -or $t.jump) { return @("[diag:SCAN_SKIPPED] $name 不是區網 IPv4 位址 (或經跳板機)，無法掃描。") }
+    $prefix = $Matches[1]; $port = [int]$t.port
+    $mine = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object IPAddress)
+    Write-Host "掃描 $prefix.1-254 的 $port 埠 (約 3~5 秒) ..."
+    $open = @(1..254 | ForEach-Object { "$prefix.$_" } | Where-Object { $_ -notin $mine } | ForEach-Object -ThrottleLimit 64 -Parallel {
+        $c = [Net.Sockets.TcpClient]::new()
+        try { if ($c.ConnectAsync($_, $using:port).Wait(800)) { $_ } } catch { } finally { $c.Dispose() }
+    } | Sort-Object { [version]$_ })
+    if (-not $open.Count) { return @("[diag:SCAN_NONE] $prefix.0/24 沒有任何電腦開著 $port 埠。PC2 可能關機、不在這個網段，或 sshd/防火牆有問題 (到 PC2 執行 REPAIR.cmd)。") }
+    $lines = @()
+    foreach ($x in $open) {
+        $why = @()
+        $nb = Get-PcxNeighbor $x
+        if ($info -and $info.mac -and $nb -and $nb.Mac -eq $info.mac) { $why += 'MAC 相同' }
+        if ($info -and $info.computer -and (@(Resolve-PcxAddr $info.computer) -contains $x)) { $why += "電腦名稱 $($info.computer)" }
+        $tag = if ($x -eq $ip) { '(就是註冊的 IP)' } elseif ($why.Count) { "← 很可能就是 $name ($($why -join '、'))" } else { '' }
+        $lines += "[diag:SCAN_OPEN] $x`:$port 開著 $tag"
+        if ($x -ne $ip -and $why.Count) { $lines += "             確認後重新註冊: $(@(Get-RestoreLines $name (New-HostTarget $x $t.user $t.port '') $null)[0])" }
+    }
+    if (-not ($info -and ($info.mac -or $info.computer))) { $lines += "[diag:SCAN_NOTE] $name 註冊時沒有記下 MAC 與電腦名稱 (舊版 pcx)，無法自動比對；可用 ssh -o HostName=<IP> $name hostname 逐一確認，或重新 pcx add 後就會記下。" }
+    return $lines
+}
+
+# ---------------------------------------------------------------------------
+# 版本檢查：已安裝的 pcx (~\.pcx) 與專案資料夾的檔案是否一致
+# 直接打 pcx (或 AI 工具) 用的是已安裝的副本；git pull 後沒有 pcx install，就會跑到舊版，
+# 用舊副本 pcx invite 產生的安裝資料夾也會混入舊腳本。
+# ---------------------------------------------------------------------------
+$PcxFiles = 'pcx.ps1', 'pcx-gui.ps1', 'setup-remote.ps1', 'remove-remote.ps1', 'repair-remote.ps1', 'setup-remote.sh', 'remove-remote.sh', 'WIZARD.cmd', 'WIZARD-TEXT.cmd'
+function Get-FullPath([string]$p) { if ($p -and (Test-Path -LiteralPath $p)) { return (Resolve-Path -LiteralPath $p).Path.TrimEnd('\', '/') } return $null }
+function Get-PcxSourceDir {
+    $inst = Get-FullPath $PcxDir
+    $self = Get-FullPath $PSScriptRoot
+    if ($self -and $self -ne $inst) { return $self }    # 直接執行專案資料夾裡的 pcx.ps1
+    $here = Get-FullPath (Get-Location).Path
+    if ($here -and $here -ne $inst -and (Test-Path (Join-Path $here 'pcx.ps1')) -and (Test-Path (Join-Path $here 'setup-remote.ps1'))) { return $here }
+    $sf = Join-Path $PcxDir 'source.json'
+    if (Test-Path $sf) {
+        try { $p = (Get-Content $sf -Raw | ConvertFrom-Json).path; if ($p -and (Test-Path (Join-Path $p 'pcx.ps1'))) { return (Get-FullPath $p) } } catch { }
+    }
+    return $null
+}
+function Get-VersionDrift {
+    $inst = Get-FullPath $PcxDir
+    if (-not $inst -or -not (Test-Path (Join-Path $inst 'pcx.ps1'))) { return $null }
+    $src = Get-PcxSourceDir
+    if (-not $src -or $src -eq $inst) { return $null }
+    $diff = @()
+    foreach ($f in $PcxFiles) {
+        $a = Join-Path $src $f; $b = Join-Path $inst $f
+        if (-not (Test-Path -LiteralPath $a)) { continue }
+        if (-not (Test-Path -LiteralPath $b) -or (Get-FileHash -LiteralPath $a).Hash -ne (Get-FileHash -LiteralPath $b).Hash) { $diff += $f }
+    }
+    if (-not $diff.Count) { return $null }
+    [pscustomobject]@{
+        Source    = $src
+        Installed = $inst
+        Files     = $diff
+        Running   = $(if ((Get-FullPath $PSScriptRoot) -eq $inst) { 'installed' } else { 'project' })
+        SrcNewer  = ((Get-Item (Join-Path $src 'pcx.ps1')).LastWriteTime -gt (Get-Item (Join-Path $inst 'pcx.ps1')).LastWriteTime)
+    }
+}
+# 專案資料夾的 git 狀態 (不 fetch，只看本機已知的 origin/main)
+function Get-PcxGitInfo([string]$dir) {
+    if (-not $dir -or -not (Test-Path (Join-Path $dir '.git')) -or -not (Get-Command git -ErrorAction SilentlyContinue)) { return $null }
+    $branch = (git -C $dir rev-parse --abbrev-ref HEAD 2>$null)
+    $behind = (git -C $dir rev-list --count 'HEAD..origin/main' 2>$null)
+    $commit = (git -C $dir rev-parse --short HEAD 2>$null)
+    [pscustomobject]@{ Branch = "$branch".Trim(); Behind = $(if ("$behind" -match '^\d+$') { [int]$behind } else { $null }); Commit = "$commit".Trim() }
+}
+function Write-VersionHint([switch]$ForInvite, [switch]$Brief) {
+    $d = $null
+    try { $d = Get-VersionDrift } catch { return }
+    if (-not $d) { return }
+    if ($Brief) { Write-Host "[hint:VERSION_MISMATCH] 已安裝的 pcx 與專案資料夾 $($d.Source) 不一致 ($($d.Files -join ', '))；詳情: pcx version" -ForegroundColor Yellow; return }
+    Write-Host "[hint:VERSION_MISMATCH] 已安裝的 pcx ($($d.Installed)) 和專案資料夾 ($($d.Source)) 的檔案不一致: $($d.Files -join ', ')" -ForegroundColor Yellow
+    if ($d.Running -eq 'installed') { Write-Host '  目前執行的是「已安裝的副本」。' -ForegroundColor Yellow }
+    else { Write-Host '  目前執行的是專案資料夾的版本；但直接打 pcx (包含 AI 工具與 MCP 用戶端) 用的是已安裝的副本。' -ForegroundColor Yellow }
+    $g = Get-PcxGitInfo $d.Source
+    if ($g -and $g.Branch -and $g.Branch -ne 'main') { Write-Host "  專案資料夾目前在分支 $($g.Branch)，不是 main。" -ForegroundColor Yellow }
+    if ($g -and $g.Behind) { Write-Host "  專案資料夾比本機記錄的 origin/main 落後 $($g.Behind) 個提交，請先 git pull。" -ForegroundColor Yellow }
+    if ($d.SrcNewer) { Write-Host "  更新已安裝的副本: cd `"$($d.Source)`"; pwsh -NoProfile -File .\pcx.ps1 install" -ForegroundColor Yellow }
+    else { Write-Host '  已安裝的副本比專案資料夾新：專案資料夾可能還沒 git pull，或切在別的分支。確認後再 pcx install。' -ForegroundColor Yellow }
+    if ($ForInvite -and $d.Running -eq 'installed') { Write-Host '  注意: 這次產生的安裝資料夾會使用「已安裝副本」的腳本，不是專案資料夾的。' -ForegroundColor Yellow }
+}
+
+# ---------------------------------------------------------------------------
+# PC2 健康檢查 (pcx doctor / repair)：把 repair-remote.ps1 經 SSH 以 stdin 送到 PC2 執行，讀回 PCXCHK 行
+# ---------------------------------------------------------------------------
+function Get-RepairPayload([string]$mode) {
+    $code = (Get-Content (Join-Path $PSScriptRoot 'repair-remote.ps1') -Raw) -replace '(?m)^#Requires.*\r?\n', ''
+    $code = ($code -replace "`r`n", "`n")
+    $extra = if ($mode -eq 'Fix') { ' -Yes' } else { '' }
+    return "& {`n$code`n} -Mode $mode -Machine$extra`n"
+}
+$LinuxCheck = @'
+chk() { printf 'PCXCHK %s %s %s\n' "$1" "$2" "$(printf '%s' "$3" | base64 | tr -d '\n')"; }
+svc=ssh; systemctl list-unit-files ssh.service >/dev/null 2>&1 || svc=sshd
+if systemctl is-active --quiet "$svc"; then chk OK SSHD_RUNNING "$svc 服務執行中"; else chk FAIL SSHD_STOPPED "$svc 服務沒有在執行"; fi
+if systemctl is-enabled --quiet "$svc" 2>/dev/null || systemctl is-enabled --quiet ssh.socket 2>/dev/null; then chk OK SSHD_ENABLED "$svc 開機自動啟動"; else chk WARN SSHD_NOT_AUTOMATIC "$svc 沒有設定開機自動啟動 (sudo systemctl enable $svc)"; fi
+S=""; [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null && S="sudo -n"
+if [ -n "$S" ] || [ "$(id -u)" -eq 0 ]; then
+  if out=$($S /usr/sbin/sshd -t 2>&1); then chk OK SSHD_CONFIG 'sshd 設定檢查 (sshd -t) 通過'; else chk FAIL SSHD_CONFIG_INVALID "sshd -t 失敗: $out"; fi
+  if command -v ufw >/dev/null 2>&1; then
+    st=$($S ufw status 2>/dev/null | head -n1)
+    case "$st" in *inactive*) chk INFO UFW 'ufw 未啟用 (22 埠不受 ufw 限制)';; *active*) chk INFO UFW "ufw 已啟用，22 埠規則: $($S ufw status 2>/dev/null | grep -E '^22|OpenSSH' | tr '\n' ';')";; esac
+  fi
+else chk INFO NO_SUDO '沒有免密碼 sudo，略過 sshd -t 與 ufw 檢查'; fi
+grep -qs ' pcx$' "$HOME/.ssh/authorized_keys" && chk OK PCX_KEY 'pcx 金鑰已授權' || chk WARN PCX_KEY_MISSING 'authorized_keys 裡沒有 pcx 的金鑰'
+echo "PCXCHK-SUMMARY"
+'@
+# 回傳 @{ Ok; Items = @(@{Level;Code;Text}); Raw; Code }
+function Invoke-RemoteCheck([string]$name, $info, [string]$mode = 'Check') {
+    $o = @(Get-SshOpts) + @('-T', $name)
+    if ($info.os -eq 'linux') { $r = Invoke-Capture -CmdArgs ($o + @('bash -s')) -StdIn ($LinuxCheck -replace "`r`n", "`n") -TimeoutSec 60 }
+    else { $r = Invoke-Capture -CmdArgs ($o + @(Get-WinStdinRemote)) -StdIn (Get-RepairPayload $mode) -TimeoutSec 120 }
+    $items = @()
+    foreach ($l in (($r.Out + "`n" + $r.Err) -split "`r?`n")) {
+        if ($l -match '^PCXCHK (\S+) (\S+) (\S*)\s*$') {
+            $txt = try { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Matches[3])) } catch { $Matches[3] }
+            $items += [pscustomobject]@{ Level = $Matches[1]; Code = $Matches[2]; Text = $txt }
+        }
+    }
+    [pscustomobject]@{ Ok = ($r.Code -in 0, 2 -and ($r.Out -match 'PCXCHK-SUMMARY')); Items = $items; Raw = ($r.Out + $r.Err); Code = $r.Code; R = $r }
+}
+function Show-CheckItems($items) {
+    foreach ($x in $items) {
+        $tag = if ($x.Level -eq 'INFO') { '      ' } else { "[$($x.Level)]".PadRight(6) }
+        $color = switch ($x.Level) { 'OK' { 'Green' } 'WARN' { 'Yellow' } 'FAIL' { 'Red' } default { 'Gray' } }
+        Write-Host "  $tag $($x.Text)" -ForegroundColor $color
+    }
+}
+
 # ---------------------------------------------------------------------------
 # pcx mcp：經 SSH 啟動 PC2 上已登記的 stdio MCP。登記存在 hosts.json 的 <名稱>.mcp.<代號> = @{ command; added }
 # ---------------------------------------------------------------------------
@@ -639,6 +945,11 @@ Windows Update 失敗、apt 被鎖住等)，會印出固定格式的區塊：
   HARDEN_*                關閉密碼登入的前檢/執行/驗證失敗；HARDEN_NOT_EFFECTIVE = 設定已寫入但伺服器仍提供密碼登入
   INVALID_ALLOW_FROM      -AllowFrom 格式不對 (LocalSubnet、Any，或 IP / CIDR，逗號分隔)
   TEARDOWN_FAILED / UNINSTALL_PARTIAL   遠端移除失敗
+  REPAIR_NEEDS_LOCAL      連不上，無法從 PC1 修復；到 PC2 執行 REPAIR.cmd
+  REPAIR_FAILED / DOCTOR_FAILED / REPAIR_NOT_SUPPORTED   修復或檢查沒有完成 (repair 目前只支援 Windows PC2)
+  [diag:...] (pcx status/doctor 的診斷，不是錯誤)  PORT_CLOSED=sshd 沒在執行  PORT_FILTERED=主機在線但 22 埠被擋
+             NO_RESPONSE=完全沒回應  IP_CHANGED=可能換了 IP  KEY_REJECTED=金鑰被拒  HOSTKEY_CHANGED=主機金鑰變了
+  [hint:VERSION_MISMATCH] 已安裝的 pcx 與專案資料夾不一致 (pcx version 看詳情，專案資料夾執行 pcx install 更新)
   MCP_NEEDS_USER          pcx mcp add 要由使用者在一般終端機親自執行並確認
   MCP_NOT_REGISTERED      這台電腦沒有這個 MCP 代號的登記 (pcx mcp list)
   MCP_TEST_FAILED         pcx mcp test 沒有得到正確回應 (程式不存在、不是 stdio MCP、逾時)
@@ -666,7 +977,7 @@ env = @'
   invite    -AllowFrom <LocalSubnet | 網段 | 100.64.0.0/10 | Any>  -DisablePassword  -UpgradeServer
             -PasswordlessSudo (僅 Ubuntu，等同 root)  -SingleFile  -Out <名稱>  -Arch x64|arm64  -NoBundle  -SkipInstall (僅 Windows)
   執行      -RunTimeout 120 (遠端指令總逾時秒數)  -Timeout 60 (連線逾時)  -Encoding utf-8 (亂碼改 950)
-  status/clean   -Timeout 5  -IncludeOffline  -Yes
+  status/clean   -Timeout 5  -IncludeOffline  -Yes  -Scan (status：掃描同網段)
   teardown/uninstall   -UninstallServer  -Yes (不詢問)；uninstall 另有 -All  -Force (遠端失敗也繼續清本機)
 '@
 daily = @'
@@ -675,9 +986,13 @@ daily = @'
   pcx put pc2 .\app.zip C:/temp/app.zip   上傳 (Windows 遠端路徑用 C:/temp/x 形式)
   pcx get pc2 /var/log/syslog .\syslog    下載
   pcx list                                已註冊的電腦、連線目標、作業系統與 admin/sudo 狀態 (同一台有多個名稱會標出)
-  pcx status [名稱]                       平行檢測是否存活 (約 5 秒內)：在線 / 金鑰被拒 / SSH 未開 / 離線
+  pcx status [名稱]                       平行檢測是否存活：在線 / 金鑰被拒 / SSH 未開 / 離線；連不上的自動診斷原因 ([diag:...])
+  pcx status <名稱> -Scan                 另外掃描同網段，找 IP 變動後的同一台 (比對註冊時記下的 MAC / 電腦名稱)
+  pcx doctor <名稱>                       完整診斷 (唯讀)：網路 + PC2 的 sshd 服務、防火牆規則、封鎖規則、金鑰
+  pcx repair <名稱>                       連得上時修復可安全修復的項目 (先列出並確認)；連不上時到 PC2 執行 REPAIR.cmd
+  pcx version                             已安裝的 pcx 與專案資料夾是否一致
   pcx clean                               清理「遠端存取已不存在」的註冊；離線的預設保留，確定不用再加 -IncludeOffline
-  pcx forget <名稱>                       只刪 PC1 本機的註冊紀錄，不連到 PC2 (舊名 pcx remove 仍可用)
+  pcx forget <名稱>                       只刪 PC1 本機的註冊紀錄，不連到 PC2 (先列出並確認，-Yes 略過；刪除後印出一行復原指令)
   pcx agents                              在目前資料夾的 AGENTS.md 寫入給 AI 的用法
 
 輸出最後一行 [exit code: N] 是遠端指令的結束碼，非 0 代表失敗。
@@ -719,12 +1034,16 @@ remove = @'
   全部清乾淨 (所有 PC2 + PC1)        pcx uninstall -All -Yes
   只清 PC1，不動 PC2                 pcx uninstall -Yes
   連 OpenSSH Server 也一併卸載       加 -UninstallServer
+  PC2 的 SSH 壞了 (連不上)            Windows：資料夾裡的 REPAIR.cmd：先診斷，再選「自動修復」或「移除並重裝 OpenSSH」
+                                     (設定資料夾只改名備份、要輸入 YES；絕不使用 sc.exe delete)
   PC1 已不在手邊，直接在 PC2 移除    Windows：資料夾裡的 REMOVE.cmd (右鍵以系統管理員身分執行)
                                      Ubuntu ：bash remove.sh
 
 PC2 依安裝時記下的「原本狀態」還原：只移除 pcx 自己的金鑰 (其他金鑰保留)、還原防火牆規則與密碼登入設定、
 還原預設 shell；SSH 若是 pcx 裝的或原本沒在執行就停用，原本就在用的雲端 VM 不會被關掉。
 PC1 會刪除 pcx 指令、~\.pcx、專用金鑰 id_ed25519_pcx、~/.ssh/config 裡 pcx 的區塊。
+forget / clean / teardown 會先列出要刪的電腦 (含 MCP 登記) 並確認，刪除後印出一行復原指令 (pcx add <名稱> <帳號>@<IP>)；
+紀錄附加在 ~\.pcx\removed.jsonl，上一版註冊檔在 ~\.pcx\hosts.json.bak。MCP 登記要由你本人重新 pcx mcp add。
 '@
 security = @'
 - 密碼登入在安裝時維持原樣 (避免金鑰沒生效時把自己鎖在外面)。pcx add 確認金鑰可用後，執行
@@ -757,7 +1076,9 @@ ai = @'
 - PC2 的安裝必須由使用者自己在 PC2 執行；連線前先問清楚：PC2 作業系統、連線環境、IP 與使用者名稱、
   是否為已有 .pem 的雲端 VM。
 - 不要用 -AllowFrom Any、-PasswordlessSudo，除非使用者明確要求並了解風險。
-- 會修改設定、刪除檔案、重啟服務或關機的指令，先向使用者確認；pcx harden / teardown / uninstall 也要先取得同意。
+- 會修改設定、刪除檔案、重啟服務或關機的指令，先向使用者確認；pcx harden / teardown / uninstall / forget / clean / repair 也要先取得同意
+  (這些指令在 AI 工具中沒有 -Yes 會自動取消)。連不上時先看 pcx status 的 [diag:...] 與 pcx doctor，不要自己拼湊移除/重裝 OpenSSH 的指令；
+  需要在 PC2 修復時請使用者執行 REPAIR.cmd。看到 [hint:VERSION_MISMATCH] 時告訴使用者，不要自行 pcx install。
 - 先唯讀診斷，再提修復建議；修改前先備份，修改後立刻驗證。回報：執行了什麼、結束碼、關鍵輸出、下一步建議。
 - AI 沙盒 (例如 Codex) 可能擋網路或 ssh，請使用者放寬沙盒或核准，不要繞過。
 - 遠端 MCP：AI 不執行 pcx mcp add (要使用者親自登記)；可以用 pcx mcp scan / list / test / config (scan 是唯讀，只會列出建議)。不要自己改 MCP 用戶端設定檔，
@@ -1101,7 +1422,7 @@ function Start-Wizard {
             }
             '只刪本機的註冊名稱，不動 PC2 (forget)' {
                 $n = Select-WizardHost $h
-                if ($n -and (Read-YesNo "只刪除 PC1 上 $n 的註冊紀錄 (不連到 PC2，PC2 的設定不變)?" $true)) { [void](Stop-OnErrorRequest (Invoke-PcxStep @('forget', $n))) }
+                if ($n -and (Read-YesNo "只刪除 PC1 上 $n 的註冊紀錄 (不連到 PC2，PC2 的設定不變；MCP 登記也會一併刪除)?" $false)) { [void](Stop-OnErrorRequest (Invoke-PcxStep @('forget', $n, '-Yes'))) }
             }
             '顯示目前進度 (pcx guide)'      { [void](Invoke-PcxStep @('guide')) }
         }
@@ -1115,8 +1436,8 @@ if (-not $Cmd -or $Cmd -eq 'help') {
     }
     Show-Guide $A; exit 0
 }
-if ($Cmd -eq 'guide') { Show-Wizard $A; exit 0 }
-if ($Cmd -eq 'wizard') { Start-Wizard; exit 0 }
+if ($Cmd -eq 'guide') { Show-Wizard $A; Write-VersionHint -Brief; exit 0 }
+if ($Cmd -eq 'wizard') { Write-VersionHint; Start-Wizard; exit 0 }
 if ($Cmd -eq 'gui') {
     # 視窗精靈：pcx-gui.ps1 以 dot-source 載入，沿用本檔的函式；步驟仍以子行程執行 pcx <功能>
     if (-not $IsWindows) { Write-Host '視窗精靈只在 Windows 上使用；請改用 pcx guide。'; exit 1 }
@@ -1152,12 +1473,20 @@ switch ($Cmd) {
     $src = (Resolve-Path $PSScriptRoot).Path
     if ($src -eq (Resolve-Path $PcxDir).Path) {
         $here = (Get-Location).Path
+        $remembered = Get-PcxSourceDir
         if ((Test-Path (Join-Path $here 'pcx.ps1')) -and $here -ne $src) { $src = $here }
+        elseif ($remembered -and $remembered -ne $src) { $src = $remembered; Write-Host "使用上次安裝時記下的專案資料夾: $src" }
         else { Write-Warning "目前執行的是已安裝的副本 ($PcxDir)，沒有可更新的來源。要更新，請到專案資料夾執行 pcx install，或執行: pwsh -NoProfile -File <專案資料夾>\pcx.ps1 install" }
     }
     if ($src -ne (Resolve-Path $PcxDir).Path) {
         Copy-Item (Join-Path $src '*.ps1'), (Join-Path $src '*.sh'), (Join-Path $src 'WIZARD*.cmd') -Destination $PcxDir -Force
-        Write-Host "已從 $src 複製最新版到 $PcxDir"
+        # 記下來源：之後 pcx version / status / 視窗精靈會比對已安裝的副本與這個資料夾是否一致
+        $gi = Get-PcxGitInfo $src
+        [ordered]@{ path = $src; installed = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); branch = $(if ($gi) { $gi.Branch }); commit = $(if ($gi) { $gi.Commit }) } |
+            ConvertTo-Json | Set-Content (Join-Path $PcxDir 'source.json') -Encoding utf8NoBOM
+        Write-Host "已從 $src 複製最新版到 $PcxDir$(if ($gi) { " (分支 $($gi.Branch)，提交 $($gi.Commit))" })"
+        if ($gi -and $gi.Branch -ne 'main') { Write-Warning "專案資料夾目前在分支 $($gi.Branch)，不是 main；安裝的是這個分支的版本。" }
+        if ($gi -and $gi.Behind) { Write-Warning "專案資料夾比本機記錄的 origin/main 落後 $($gi.Behind) 個提交；要最新版請先 git pull 再 pcx install。" }
     }
     $npm = Join-Path $env:APPDATA 'npm'
     if (($env:Path -split ';') -contains $npm -and (Test-Path $npm)) { $shimDir = $npm } else { $shimDir = $PcxDir }
@@ -1183,6 +1512,7 @@ exit $LASTEXITCODE
     $os = $A
     if ($os -notin 'windows', 'ubuntu') { throw '用法: pcx invite windows|ubuntu [-AllowFrom ...] [-DisablePassword] [-UpgradeServer] [-PasswordlessSudo] [-Out 名稱]' }
     Ensure-Key
+    Write-VersionHint -ForInvite
     $pub = (Get-Content "$DefaultKey.pub" -Raw).Trim()
     foreach ($a in @($AllowFrom -split '\s*,\s*' | Where-Object { $_ })) {
         if ($a -notin 'LocalSubnet', 'Any' -and $a -notmatch '^[0-9A-Fa-f:.]+(/\d{1,3})?$') {
@@ -1204,7 +1534,7 @@ exit $LASTEXITCODE
         if ($os -eq 'windows') {
             # PC2 用的是 Windows PowerShell 5.1：無 BOM 的 UTF-8 會被當成 ANSI (cp950) 讀取，中文吃掉引號導致語法錯誤，所以一律寫成 UTF-8 with BOM
             $bom = New-Object Text.UTF8Encoding $true
-            foreach ($f in 'setup-remote.ps1', 'remove-remote.ps1') {
+            foreach ($f in 'setup-remote.ps1', 'remove-remote.ps1', 'repair-remote.ps1') {
                 [IO.File]::WriteAllText((Join-Path $dir $f), (Get-Content (Join-Path $PSScriptRoot $f) -Raw -Encoding utf8), $bom)
             }
             # PC2 預設視為離線：內附 OpenSSH Server 安裝檔與其 SHA256，PC2 不需要連 Windows Update
@@ -1235,9 +1565,13 @@ pause
 '@
             $inst = $bat.Replace('@@CMD@@', 'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup-remote.ps1" -PublicKey "%~dp0pcx.pub" -AllowFrom "' + $AllowFrom + '"' + $flag)
             $rem  = $bat.Replace('@@CMD@@', 'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0remove-remote.ps1"')
+            # REPAIR.cmd：在 PC2 本機診斷並修復 (自動修復 / 移除並重裝 OpenSSH)，參數與 INSTALL.cmd 相同，重裝時沿用
+            $offFlag = if (-not $NoBundle -and -not $SkipInstall) { ' -Offline' } else { '' }
+            $rep  = $bat.Replace('@@CMD@@', 'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0repair-remote.ps1" -PublicKey "%~dp0pcx.pub" -AllowFrom "' + $AllowFrom + '"' + $offFlag)
             [IO.File]::WriteAllText((Join-Path $dir 'INSTALL.cmd'), (($inst -replace "`r?`n", "`r`n")), $utf8)
             [IO.File]::WriteAllText((Join-Path $dir 'REMOVE.cmd'),  (($rem  -replace "`r?`n", "`r`n")), $utf8)
-            $how = '在 PC2 對 INSTALL.cmd 按右鍵「以系統管理員身分執行」；要移除就執行 REMOVE.cmd。'
+            [IO.File]::WriteAllText((Join-Path $dir 'REPAIR.cmd'),  (($rep  -replace "`r?`n", "`r`n")), $utf8)
+            $how = '在 PC2 對 INSTALL.cmd 按右鍵「以系統管理員身分執行」；要移除就執行 REMOVE.cmd；連不上時執行 REPAIR.cmd 診斷與修復。'
         } else {
             foreach ($f in 'setup-remote.sh', 'remove-remote.sh') {
                 [IO.File]::WriteAllText((Join-Path $dir $f), ((Get-Content (Join-Path $PSScriptRoot $f) -Raw) -replace "`r`n", "`n"), $utf8)
@@ -1257,6 +1591,8 @@ pause
         $sshdLine = if ($os -eq 'ubuntu' -and $AllowFrom -notmatch '(^|,)\s*Any\s*(,|$)') { "`n  5. sshd 設定：不在允許來源的連線一律不接受密碼登入 (即使 ufw 沒啟用也有效)；移除時還原" } else { '' }
         $bundleNote = if ($os -eq 'windows' -and $SkipInstall) { ' (略過：這台電腦須已裝好 OpenSSH Server，只做下面的設定)' } elseif ($os -eq 'windows' -and -not $NoBundle) { " (若尚未安裝：使用資料夾內附的 Microsoft 官方 OpenSSH 安裝檔 $($msi.Name)，先比對 openssh-msi.sha256 再安裝，不需要網路)" } elseif ($os -eq 'windows') { ' (若尚未安裝：從 Windows Update 下載，PC2 需要能上網)' } else { '' }
         $logLine = if ($os -eq 'windows') { "`n安裝記錄: 每次執行 INSTALL.cmd 都會在這個資料夾留下 pcx-install-日期時間.log (畫面輸出 + 環境與失敗時的診斷資訊，只存在本機)。安裝有問題時，把這個檔案傳給 PC1 判斷。" } else { '' }
+        $repairLine = if ($os -eq 'windows') { "連不上時 (例如 sshd 服務停了、服務登記不見了、防火牆規則被停用或網路被設成公用): 對 REPAIR.cmd 按右鍵「以系統管理員身分執行」。它會先診斷 (不改任何東西)，再讓你選「自動修復」或「移除並重裝 OpenSSH」(設定資料夾只改名備份、需輸入 YES 確認，絕不使用 sc.exe delete)。" } else { '' }
+        $stamp = (Get-FileHash (Join-Path $PSScriptRoot 'pcx.ps1')).Hash.Substring(0, 8).ToLower()
         $readme = @"
 這個資料夾是由 pcx 產生，用來讓另一台電腦 (PC1) 透過 SSH 管理這台電腦。內容全部是明文，可直接用文字編輯器檢視。
 
@@ -1268,6 +1604,8 @@ pause
 
 使用: $how
 移除會依安裝前的狀態還原所有變更。$logLine
+$repairLine
+(pcx 版本 $stamp，產生於 $(Get-Date -Format 'yyyy-MM-dd HH:mm'))
 "@
         [IO.File]::WriteAllText((Join-Path $dir 'README.txt'), $readme, $utf8)
         $Out = $dir
@@ -1358,6 +1696,10 @@ rm -f "$tmp"
 
     New-Item -ItemType Directory -Force -Path $SshDir | Out-Null
     if (-not (Test-Path $SshConfig)) { New-Item -ItemType File -Path $SshConfig | Out-Null }
+    # 重新註冊同名電腦但這次連不上時，要把原本 (可能仍有效) 的連線設定放回去，不能讓一次失敗的 add 把舊註冊弄壞
+    $oldBlock = $null
+    $cfgTxt = Get-Content $SshConfig -Raw
+    if ($cfgTxt -and $cfgTxt -match "(?ms)^# >>> pcx $([regex]::Escape($name)) >>>.*?^# <<< pcx $([regex]::Escape($name)) <<<") { $oldBlock = $Matches[0] }
     Remove-ConfigBlock $name
     $existing = Get-Content $SshConfig -Raw
     if ($existing -and -not $existing.EndsWith("`n")) { Add-Content $SshConfig '' }
@@ -1368,9 +1710,28 @@ rm -f "$tmp"
     $text = $r.Out + $r.Err
     if ($r.Code -eq 255 -or $r.TimedOut) {
         Remove-ConfigBlock $name
+        if ($oldBlock) {
+            $existing = Get-Content $SshConfig -Raw
+            if ($existing -and -not $existing.EndsWith("`n")) { Add-Content $SshConfig '' }
+            Add-Content $SshConfig $oldBlock
+        }
         Write-Host $text.Trim()
         if (-not (Write-SshErrorRequest $text $name)) {
             Write-ErrorRequest 'CONNECT_FAILED' "連線到 $target 失敗，原因不在已知的清單內 (見上方 ssh 訊息)。" '請把上方訊息交給可協助的人判斷，或確認 PC2 的 SSH 設定與網路。'
+        }
+        if ((Get-Hosts).ContainsKey($name)) { Write-Host "$name 原本的註冊沒有變動 (這次連線失敗，沒有覆蓋)。" }
+        $probe = New-HostTarget $hostName $user $Port $Jump
+        if (-not $Jump) {
+            $ips = @(Resolve-PcxAddr $hostName)
+            if ($ips.Count) {
+                $tcp = Test-TcpPort $ips[0] $Port
+                $msg = switch ($tcp) {
+                    'refused' { "[diag:PORT_CLOSED] $($ips[0]) 在線，但 $Port 埠沒有程式在等待連線 (sshd 沒有執行或服務登記不見了)。請在 PC2 執行 REPAIR.cmd。" }
+                    'timeout' { "[diag:PORT_FILTERED_OR_OFFLINE] $($ips[0]):$Port 沒有回應：PC2 關機/IP 不對，或 PC2 防火牆擋下 (規則被停用、網路被設成「公用」、來源限制)。PC2 開著的話請在 PC2 執行 REPAIR.cmd 診斷。" }
+                    default { $null }
+                }
+                if ($msg) { Write-Host $msg }
+            }
         }
         exit 1
     }
@@ -1387,10 +1748,16 @@ rm -f "$tmp"
         # 用 SID 判斷，不受語系影響：S-1-5-32-544 = Administrators，S-1-16-12288 = 高完整性 (已提升)
         $isAdmin = ($adm.Out -match 'S-1-5-32-544') -and ($adm.Out -match 'S-1-16-12288')
     }
+    # 記下電腦名稱與 MAC：之後 IP 變了，pcx status / doctor 可以靠它們找到新 IP
+    $computer = $null; $mac = $null
+    $hn = Invoke-Capture -CmdArgs (@(Get-SshOpts) + @('-T', $name, 'hostname')) -TimeoutSec 30
+    if ($hn.Code -eq 0) { $computer = @(($hn.Out -split '\r?\n') | Where-Object { $_ -match '^[A-Za-z0-9][A-Za-z0-9.-]*$' })[-1] }
+    if (-not $Jump) { $ip0 = @(Resolve-PcxAddr $hostName)[0]; if ($ip0) { $nb = Get-PcxNeighbor $ip0; if ($nb) { $mac = $nb.Mac } } }
     # 重新註冊同名電腦時保留它的 MCP 登記
     $h = Get-Hosts; $prev = $h[$name]
-    $h[$name] = @{ os = $os; admin = [bool]$isAdmin }
-    if ($prev -and $prev.mcp -and $prev.mcp.Count) { $h[$name].mcp = $prev.mcp; Write-Host "保留 $name 原有的 MCP 登記: $(@($prev.mcp.Keys | Sort-Object) -join ', ')" }
+    $h[$name] = @{ os = $os; admin = [bool]$isAdmin; addr = $hostName; user = "$user"; port = "$Port" }
+    if ($computer) { $h[$name].computer = $computer }
+    if ($mac) { $h[$name].mac = $mac }    if ($prev -and $prev.mcp -and $prev.mcp.Count) { $h[$name].mcp = $prev.mcp; Write-Host "保留 $name 原有的 MCP 登記: $(@($prev.mcp.Keys | Sort-Object) -join ', ')" }
     Save-Hosts $h
     Write-Host "連線成功 ($os，管理員權限: $(if ($isAdmin) { '有' } else { '沒有' }))。現在可執行: pcx $name `"hostname`""
     if (-not $isAdmin) {
@@ -1565,11 +1932,18 @@ Write-Host '已設定關閉密碼登入，sshd 約 3 秒後重啟。'
         Write-ErrorRequest 'HOST_NOT_REGISTERED' "找不到已註冊的電腦 '$A'。" 'pcx list 可看已註冊的電腦。'
         exit 1
     }
+    Write-Host '將刪除 PC1 上這台的註冊 (不會連到 PC2、不改 PC2 任何設定)：'
+    Show-RemovalPreview @($A)
+    if (-not $Yes) {
+        if (-not (Confirm-Yes '確定? (y/N)')) { '已取消，註冊沒有變動。(由程式或 AI 呼叫時要加 -Yes，請先取得使用者同意)'; exit 0 }
+    }
+    $restore = Save-RemovedRecord @($A) 'forget'
     $same = @(Find-SameHost $tg[$A] $A)
     if (-not $same.Count) { Forget-KnownHost $A }   # 還有別的名稱指向同一台時，保留主機金鑰紀錄
     Remove-ConfigBlock $A
     $h.Remove($A); Save-Hosts $h
     "已取消 $A 的本機註冊 (沒有連到 PC2；私鑰保留)。"
+    Write-RestoreHint $restore
     if ($same.Count) { "這台主機仍可用 $($same -join ', ') 操作。" }
     else { '注意: PC2 上的遠端存取 (金鑰、防火牆、SSH) 仍保留。若不再使用，請到 PC2 執行 REMOVE.cmd / remove.sh，或重新 pcx add 後再 pcx teardown。' }
 }
@@ -1583,7 +1957,107 @@ Write-Host '已設定關閉密碼登入，sshd 約 3 秒後重啟。'
     $res | ForEach-Object { '{0,-14} {1,-8} {2,6} ms  {3}' -f $_.Name, $h[$_.Name].os, $_.Ms, $StateLabel[$_.State] }
     $bad = @($res | Where-Object State -ne 'online').Count
     "`n在線 $($res.Count - $bad) / $($res.Count)"
+    # 連不上的逐台診斷原因 (只在 PC1 上做：ping / ARP / TCP 連接埠 / 電腦名稱與 MAC)
+    $failed = @($res | Where-Object State -ne 'online')
+    if ($failed.Count) {
+        ''
+        '診斷 (連不上的電腦):'
+        foreach ($x in $failed) {
+            "  $($x.Name):"
+            foreach ($l in @(Get-NetDiag $x.Name $x.State $x.Detail)) { "    $l" }
+            if ($Scan) { foreach ($l in @(Invoke-SubnetScan $x.Name)) { "    $l" } }
+        }
+        '  (連得上但想檢查 PC2 的服務與防火牆設定: pcx doctor <名稱>)'
+    } elseif ($Scan -and $A) {
+        foreach ($l in @(Invoke-SubnetScan $A)) { "    $l" }
+    }
+    if (-not $Json) { Write-VersionHint -Brief }
     if ($bad) { exit 1 }
+}
+
+'doctor' {
+    # 完整診斷 (唯讀)：PC1 端的網路檢查 + 連得上時在 PC2 上檢查 sshd 服務、防火牆規則、封鎖規則、金鑰
+    $name = $A
+    if (-not $name) { throw '用法: pcx doctor <名稱> [-Scan]' }
+    $info = Assert-Host $name
+    Assert-Ssh
+    $t = Get-HostTargets
+    Write-Host "== $name ($(if ($t[$name]) { Format-Target $t[$name] } elseif ($info.addr) { $info.addr } else { '連線目標不明' })) =="
+    $res = @(Test-Hosts @($name) $(if ($PSBoundParameters.ContainsKey('Timeout')) { $Timeout } else { 8 }))[0]
+    Write-Host "連線: $($StateLabel[$res.State]) ($($res.Ms) ms)"
+    $diag = if ($res.State -ne 'online') { @(Get-NetDiag $name $res.State $res.Detail) } else { @() }
+    foreach ($l in $diag) { Write-Host "  $l" }
+    if ($Scan) { foreach ($l in @(Invoke-SubnetScan $name)) { Write-Host "  $l" } }
+    if ($res.State -ne 'online') {
+        Write-Host "`n連不上，無法檢查 PC2 內部設定。請在 PC2 本機執行安裝資料夾裡的 REPAIR.cmd (右鍵以系統管理員身分執行)："
+        Write-Host '  它會檢查 sshd 服務登記/啟動、設定檔、22 埠、防火牆規則 (停用、網路設定檔、來源、封鎖規則)、金鑰，並可自動修復或移除重裝。'
+        Write-Host '  沒有 REPAIR.cmd 的舊資料夾：在 PC1 執行 pcx invite windows 重新產生後複製過去。'
+        exit 1
+    }
+    Write-Host "`nPC2 內部檢查 (唯讀):"
+    $chk = Invoke-RemoteCheck $name $info 'Check'
+    if (-not $chk.Ok) {
+        Write-Host $chk.Raw.Trim()
+        if (-not (Write-SshErrorRequest $chk.Raw $name)) { [void](Write-PrivilegeErrorRequest $chk.Raw $name $info) }
+        Write-ErrorRequest 'DOCTOR_FAILED' "無法在 $name 上完成檢查 (結束碼 $($chk.Code))。" "請查看上方訊息；也可以在 $name 本機執行 REPAIR.cmd。"
+        exit 1
+    }
+    Show-CheckItems $chk.Items
+    $fail = @($chk.Items | Where-Object Level -eq 'FAIL'); $warn = @($chk.Items | Where-Object Level -eq 'WARN')
+    $fixable = @($chk.Items | Where-Object { $_.Level -in 'FAIL', 'WARN' -and $_.Text -match '可自動修復' })
+    Write-Host "`n結果: $($fail.Count) 個問題、$($warn.Count) 個提醒。"
+    if ($fixable.Count) { Write-Host "可自動修復 $($fixable.Count) 項：經你同意後執行 pcx repair $name" }
+    Write-VersionHint -Brief
+    if ($fail.Count) { exit 1 }
+}
+
+'repair' {
+    # 經 SSH 修復 PC2 上可安全修復的項目；連不上時只能到 PC2 執行 REPAIR.cmd
+    $name = $A
+    if (-not $name) { throw '用法: pcx repair <名稱> [-Yes]' }
+    $info = Assert-Host $name
+    Assert-Ssh
+    $res = @(Test-Hosts @($name) 8)[0]
+    if ($res.State -ne 'online') {
+        foreach ($l in @(Get-NetDiag $name $res.State $res.Detail)) { Write-Host "  $l" }
+        Write-ErrorRequest 'REPAIR_NEEDS_LOCAL' "$name 目前連不上 ($($StateLabel[$res.State]))，無法從 PC1 修復。" "請到 $name 本機，對安裝資料夾裡的 REPAIR.cmd 按右鍵「以系統管理員身分執行」：選 1 自動修復；仍不行再選 2 移除並重裝 OpenSSH (設定資料夾只改名備份，會先列出細節並要求輸入 YES)。沒有 REPAIR.cmd 的舊資料夾請先在 PC1 執行 pcx invite windows 重新產生。"
+        exit 1
+    }
+    if ($info.os -eq 'linux') {
+        Write-ErrorRequest 'REPAIR_NOT_SUPPORTED' "pcx repair 目前只支援 Windows 的 PC2。" "請用 pcx doctor $name 看檢查結果，再依提示在 $name 上處理 (例如 sudo systemctl enable ssh)。"
+        exit 1
+    }
+    $chk = Invoke-RemoteCheck $name $info 'Check'
+    if (-not $chk.Ok) { Write-Host $chk.Raw.Trim(); Write-ErrorRequest 'DOCTOR_FAILED' "無法在 $name 上完成檢查 (結束碼 $($chk.Code))。" "請查看上方訊息；也可以在 $name 本機執行 REPAIR.cmd。"; exit 1 }
+    $todo = @($chk.Items | Where-Object { $_.Level -in 'FAIL', 'WARN' -and $_.Text -match '可自動修復' })
+    Show-CheckItems @($chk.Items | Where-Object Level -in 'FAIL', 'WARN')
+    if (-not $todo.Count) { "`n沒有可以自動修復的項目。"; exit 0 }
+    Write-Host "`n將在 $name 上修復 (不刪除任何東西，不重啟正在使用的 sshd)："
+    foreach ($x in $todo) { Write-Host "  - $(($x.Text -split '→ 可自動修復: ')[-1])" }
+    if (-not $Yes) {
+        if (-not (Confirm-Yes '確定? (y/N)')) { '已取消，沒有變動。(由程式或 AI 呼叫時要加 -Yes，請先取得使用者同意)'; exit 0 }
+    }
+    $fix = Invoke-RemoteCheck $name $info 'Fix'
+    Show-CheckItems @($fix.Items | Where-Object { $_.Code -in 'FIXED', 'FIX_FAILED', 'RECHECK' -or $_.Level -eq 'FAIL' })
+    $left = @($fix.Items | Where-Object { $_.Level -eq 'FAIL' -and $_.Code -ne 'FIX_FAILED' })
+    if (-not $fix.Ok -or @($fix.Items | Where-Object Code -eq 'FIX_FAILED').Count) {
+        Write-ErrorRequest 'REPAIR_FAILED' "$name 上有項目沒有修好 (見上方)。" "請在 $name 本機執行 REPAIR.cmd；必要時選「移除並重裝 OpenSSH」。"
+        exit 1
+    }
+    "`n修復完成。$(if ($left.Count) { "仍有 $($left.Count) 個問題需要你處理 (見上方，例如封鎖規則不會自動改動)。" } else { '重新檢查沒有發現問題。' })"
+}
+
+'version' {
+    $inst = Join-Path $PcxDir 'pcx.ps1'
+    "執行中的 pcx: $(Join-Path $PSScriptRoot 'pcx.ps1')"
+    "已安裝的副本: $(if (Test-Path $inst) { "$inst  (更新於 $((Get-Item $inst).LastWriteTime.ToString('yyyy-MM-dd HH:mm')))" } else { '(尚未安裝，執行 pcx install)' })"
+    $src = Get-PcxSourceDir
+    "專案資料夾  : $(if ($src) { $src } else { '(找不到；在專案資料夾執行 pcx version，或重新 pcx install 讓它記住來源)' })"
+    $g = Get-PcxGitInfo $src
+    if ($g) { "  git: 分支 $($g.Branch)  提交 $($g.Commit)$(if ($null -ne $g.Behind) { "  比 origin/main 落後 $($g.Behind) (依本機最後一次 fetch)" })" }
+    $d = Get-VersionDrift
+    if ($d) { ''; Write-VersionHint; exit 1 }
+    elseif ((Test-Path $inst) -and $src) { '已安裝的副本與專案資料夾一致。' }
 }
 
 'clean' {
@@ -1598,10 +2072,14 @@ Write-Host '已設定關閉密碼登入，sshd 約 3 秒後重啟。'
     if ($held.Count) { Write-Host "`n保留 (離線、可能只是關機；它們可能仍留有你的金鑰，移除註冊後就無法再用 pcx teardown): $($held -join ', ')。確定不再使用請加 -IncludeOffline。" }
     if ($drop.Count -eq 0) { "`n沒有需要清理的項目。"; break }
     Write-Host "`n將取消註冊 (本機設定與 known_hosts 紀錄): $($drop -join ', ')"
+    Show-RemovalPreview $drop
+    Write-Host '注意: 「金鑰被拒 / SSH 未開」也可能只是 PC2 正在重裝或修復 OpenSSH；若是這樣請選 N，修好後 pcx status 就會恢復在線。' -ForegroundColor Yellow
     if (-not $Yes) { if (-not (Confirm-Yes '確定? (y/N)')) { '已取消。'; exit 0 } }
+    $restore = Save-RemovedRecord $drop 'clean'
     foreach ($n in $drop) { Forget-KnownHost $n; Remove-ConfigBlock $n; $h.Remove($n) }
     Save-Hosts $h
     "已清理 $($drop.Count) 台，剩餘 $($h.Count) 台。"
+    Write-RestoreHint $restore
 }
 
 'teardown' {
@@ -1613,13 +2091,21 @@ Write-Host '已設定關閉密碼登入，sshd 約 3 秒後重啟。'
         Write-Host "注意: $($others -join ', ') 也指向同一台主機 ($($t.host))。teardown 會移除這台主機上 pcx 的金鑰、防火牆規則與 SSH 設定，移除後 $($others -join ', ') 也會失效，並會一併取消註冊。" -ForegroundColor Yellow
         Write-Host "若只是要刪掉多出來的名稱，請改用 pcx forget <名稱> (不連到 PC2)。"
         if (-not $Yes) { if (-not (Confirm-Yes '確定要繼續 teardown? (y/N)')) { '已取消。'; exit 0 } }
+    } elseif (-not $Yes) {
+        Write-Host "將移除 $A 上 pcx 的金鑰、防火牆規則與 SSH 設定 (依安裝前狀態還原)，並取消 PC1 上的註冊："
+        Show-RemovalPreview @($A)
+        if (-not (Confirm-Yes '確定? (y/N)')) { '已取消。(由程式或 AI 呼叫時要加 -Yes，請先取得使用者同意)'; exit 0 }
     }
     if (Invoke-Teardown $A) {
         $gone = @($A) + $others
+        $restore = Save-RemovedRecord $gone 'teardown'
         foreach ($n in $gone) { Forget-KnownHost $n; Remove-ConfigBlock $n }
         $h = Get-Hosts; foreach ($n in $gone) { $h.Remove($n) }; Save-Hosts $h
         "已移除 $A 的遠端存取並取消註冊。"
         if ($others.Count) { "同一台主機的 $($others -join ', ') 也已取消註冊。" }
+        Write-Host "(PC2 上的金鑰已移除，之後要再用需要在 PC2 重新執行 INSTALL.cmd，再執行: $(@($restore[$A])[0]))" -ForegroundColor DarkGray
+        $mc = @($restore[$A] | Select-Object -Skip 1)
+        if ($mc.Count) { Write-Host "($A 的 MCP 登記也已刪除；重新註冊後由你本人登記: $($mc -join ' ； '))" -ForegroundColor DarkGray }
     } else { exit 1 }
 }
 

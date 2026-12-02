@@ -130,6 +130,15 @@ pcx forget pc2                        # delete only PC1's local registration, wi
 - stdin is closed, so a command waiting for input does not hang; it reports `RUN_TIMEOUT` instead. Use non-interactive forms (`apt -y`, `sudo -n`).
 - If output from a Chinese-locale Windows PC2 is garbled, add `-Encoding 950`.
 
+## When a PC2 cannot be reached: diagnose and repair
+
+When `pcx status` cannot reach a host, it diagnoses the cause from PC1 (no login to PC2 needed): `[diag:PORT_CLOSED]` (host is up but nothing listens on port 22: sshd stopped or its service registration is gone), `[diag:PORT_FILTERED]` (ping/ARP answers but port 22 times out: usually PC2's firewall, e.g. the pcx rule disabled, a rule limited to "Private" while the network is "Public", the source restriction, or a block rule), `[diag:NO_RESPONSE]`, `[diag:IP_CHANGED]` (the computer name or MAC recorded at `pcx add` now resolves to another IP; the re-register command is printed and keeps MCP registrations) and `[diag:KEY_REJECTED]`. `pcx status <name> -Scan` also scans the /24 for open SSH ports.
+
+- `pcx doctor <name>`: when reachable, a read-only check on PC2 of the sshd service registration, start type, `sshd -t`, port 22, the firewall rule (enabled, profile, source, ignored local rules), block rules that cover port 22, and the pcx key and its ACL.
+- `pcx repair <name>`: when reachable, fixes the safe items after you confirm (start type, firewall rule, key file ACL). It deletes nothing and does not restart the sshd you are connected through. AI tools must pass `-Yes`, and only after the user agrees.
+- When PC2 is not reachable, run `REPAIR.cmd` from the PC2 folder (right-click, Run as administrator). It diagnoses first, then offers (1) automatic repair (re-registers a missing sshd service from the existing `sshd.exe`, sets it to Automatic, starts it, fixes the firewall rule) or (2) remove and reinstall OpenSSH. Option 2 lists everything it will touch and requires typing `YES`; `C:\ProgramData\ssh` is only renamed to `ssh.old-<timestamp>`, host keys, authorized keys and the pcx state are copied back (no host-key warning on PC1), the built-in Windows OpenSSH is never uninstalled, and `sc.exe delete sshd` is never used. Regenerate old folders with `pcx invite windows` to get `REPAIR.cmd`.
+- `pcx forget` / `clean` / `teardown` list what they will remove (including MCP registrations) and ask first (`-Yes` skips). Afterwards they print a one-line restore command such as `pcx add Roan User@192.168.0.38`; records are appended to `~\.pcx\removed.jsonl` and the previous registry is kept as `~\.pcx\hosts.json.bak`. MCP registrations must be re-added by you.
+- `pcx version` (also `status`, `guide` and the wizard) warns with `[hint:VERSION_MISMATCH]` when the installed copy in `~\.pcx` differs from the project folder, e.g. after `git pull` without `pcx install`.
 ## Using MCP servers on PC2
 
 `pcx mcp` lets AI tools on PC1 (Claude Code, Codex and other MCP clients) use a **stdio MCP server installed on PC2**: pcx starts it over SSH and passes stdin/stdout through unchanged. No port is opened and PC2's settings are not changed.

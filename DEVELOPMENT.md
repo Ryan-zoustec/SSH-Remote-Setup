@@ -55,7 +55,7 @@ PC1: AI CLI ──呼叫──> pcx.ps1 ──ssh/scp──> PC2: sshd ──> �
 
 | 位置 | 內容 |
 |---|---|
-| PC1 `~\.pcx\hosts.json` | `{名稱: {os, admin}}` |
+| PC1 `~\.pcx\hosts.json` | `{名稱: {os, admin, hardened, addr, user, port, computer, mac, mcp}}`；`addr/user/port` 讓 ssh 設定區塊遺失時仍能給出復原指令，`computer`（遠端 `hostname`）與 `mac`（PC1 的 ARP 表）供 IP 變動時比對；每次寫入前留 `hosts.json.bak` |
 | PC1 `~\.pcx\` | `pcx install` 複製的腳本；`pcx.cmd` 捷徑（優先放 `%APPDATA%\npm`，否則放此處並加入使用者 PATH） |
 | PC1 `~/.ssh/config` | 以 `# >>> pcx 名稱 >>>` 到 `# <<< pcx 名稱 <<<` 包住的區塊 |
 | PC1 `~/.ssh/id_ed25519_pcx(.pub)` | 專用金鑰（無密碼） |
@@ -74,8 +74,8 @@ PC1: AI CLI ──呼叫──> pcx.ps1 ──ssh/scp──> PC2: sshd ──> �
 | `<名稱> "<指令>"` / `-File` | 遠端執行；`-RunTimeout`（預設 120）、`-Timeout`（連線，預設 60）、`-Encoding` |
 | `put` / `get` | 以 `scp -r` 傳檔 |
 | `harden 名稱` | 確認金鑰可登入後關閉密碼登入，再驗證一次 |
-| `list` / `status` / `clean` | 列出（含連線目標、admin，並標出同一台主機的多個名稱）、平行檢測存活、清理已失效的註冊 |
-| `forget`（舊名 `remove`）/ `teardown` / `uninstall` | 只刪本機註冊、不連 PC2 / 移除遠端存取（同一台的其他名稱先警告確認，成功後一併取消註冊）/ 全部移除（同一台只 teardown 一次） |
+| `list` / `status` / `clean` | 列出（含連線目標、admin，並標出同一台主機的多個名稱）、平行檢測存活（連不上的再用 `Get-NetDiag` 診斷：ping、ARP、TCP、電腦名稱/MAC 比對；`-Scan` 掃 /24）、清理已失效的註冊 |
+| `forget`（舊名 `remove`）/ `teardown` / `uninstall` | 只刪本機註冊、不連 PC2 / 移除遠端存取（同一台的其他名稱先警告確認，成功後一併取消註冊）/ 全部移除（同一台只 teardown 一次）。forget 與 teardown 都先列出並確認（`-Yes` 略過），刪除前寫入 `removed.jsonl`，刪除後印出復原指令 |
 | `agents` | 在 `AGENTS.md` 寫入給 AI 的使用規則 |
 | `mcp scan\|config -Json` | 給視窗精靈：scan 輸出 `{host, os, notes, candidates[{index, name, code, where, status(ok/registered/secret/http/nocommand), display, command, masked, envKeys, registeredAs}]}`，只列出不登記；`command` 只在 `ok` 時提供完整指令（機密項目不外洩）。config 輸出 `{server, claudeCode, codex, json}` |
 | `mcp scan` | 唯讀：把已知 MCP 設定檔 (Claude Desktop、`~/.claude.json` 含 projects、Cursor、Windsurf、VS Code、Gemini CLI、Codex TOML) 以 base64 傳回 PC1 解析，PC2 不需 jq/python；超過 5 MB 略過。參數疑似機密以 `***` 隱藏且不可自動登記，env 只列名稱；組指令時依 PC2 shell 加引號 (`Join-McpCommand`)；登記沿用 `Register-Mcp` 的逐一確認 |
@@ -115,7 +115,7 @@ PC1: AI CLI ──呼叫──> pcx.ps1 ──ssh/scp──> PC2: sshd ──> �
 
 | 來源 | 代碼 |
 |---|---|
-| `pcx.ps1` | `OPENSSH_MSI_DOWNLOAD_FAILED` `OPENSSH_MSI_UNTRUSTED` `HOST_NOT_REGISTERED` `DUPLICATE_HOST` `SSH_CLIENT_MISSING` `HOSTKEY_CHANGED` `KEY_UNREADABLE` `NETWORK_BLOCKED` `DNS_FAILED` `AUTH_REJECTED` `SSH_NOT_RUNNING` `UNREACHABLE` `CONNECT_FAILED` `SUDO_PASSWORD_REQUIRED` `ADMIN_REQUIRED` `NO_ADMIN` `RUN_TIMEOUT` `HARDEN_PRECHECK_FAILED` `HARDEN_FAILED` `HARDEN_VERIFY_FAILED` `HARDEN_NOT_EFFECTIVE` `INVALID_ALLOW_FROM` `TEARDOWN_FAILED` `UNINSTALL_PARTIAL` `MCP_NEEDS_USER` `MCP_NOT_REGISTERED` `MCP_TEST_FAILED` `MCP_SCAN_FAILED`（另有提示 `[hint:MCP_STDOUT_NOISE]`） |
+| `pcx.ps1` | `OPENSSH_MSI_DOWNLOAD_FAILED` `OPENSSH_MSI_UNTRUSTED` `HOST_NOT_REGISTERED` `DUPLICATE_HOST` `SSH_CLIENT_MISSING` `HOSTKEY_CHANGED` `KEY_UNREADABLE` `NETWORK_BLOCKED` `DNS_FAILED` `AUTH_REJECTED` `SSH_NOT_RUNNING` `UNREACHABLE` `CONNECT_FAILED` `SUDO_PASSWORD_REQUIRED` `ADMIN_REQUIRED` `NO_ADMIN` `RUN_TIMEOUT` `HARDEN_PRECHECK_FAILED` `HARDEN_FAILED` `HARDEN_VERIFY_FAILED` `HARDEN_NOT_EFFECTIVE` `INVALID_ALLOW_FROM` `TEARDOWN_FAILED` `UNINSTALL_PARTIAL` `MCP_NEEDS_USER` `MCP_NOT_REGISTERED` `MCP_TEST_FAILED` `MCP_SCAN_FAILED` `DOCTOR_FAILED` `REPAIR_NEEDS_LOCAL` `REPAIR_FAILED` `REPAIR_NOT_SUPPORTED`（另有提示 `[hint:MCP_STDOUT_NOISE]` `[hint:VERSION_MISMATCH]`；診斷行 `[diag:PORT_CLOSED|PORT_FILTERED|NO_RESPONSE|IP_CHANGED|KEY_REJECTED|HOSTKEY_CHANGED|SSH_HANDSHAKE|NO_TARGET|DNS|VIA_JUMP|SCAN_*]`） |
 | `setup-remote.ps1` | `INVALID_ALLOW_FROM` `WINDOWS_UPDATE_DISABLED` `WINDOWS_CAPABILITY_QUERY_FAILED` `WINDOWS_CAPABILITY_QUERY_TIMEOUT` `OPENSSH_NOT_AVAILABLE` `OPENSSH_MSI_ARCH_MISMATCH` `OPENSSH_MSI_HASH_MISMATCH` `OPENSSH_MSI_MISSING` `OPENSSH_NOT_INSTALLED` `OPENSSH_INSTALL_FAILED` `OPENSSH_INSTALL_TIMEOUT` `SSHD_START_FAILED` `SETUP_UNEXPECTED_ERROR` `NO_IP_ADDRESS` |
 | `setup-remote.sh` | `INVALID_ALLOW_FROM` `NOT_DEBIAN` `NO_SYSTEMD` `APT_FAILED` `APT_UPGRADE_FAILED` `SSHD_START_FAILED` `SUDOERS_INVALID` `NO_IP_ADDRESS` |
 | harden 遠端腳本 | `HARDEN_NO_SUDO` `HARDEN_NO_ADMIN` `HARDEN_FAILED`（Ubuntu：`sshd -t` 失敗，已還原） |
@@ -174,10 +174,12 @@ PC1: AI CLI ──呼叫──> pcx.ps1 ──ssh/scp──> PC2: sshd ──> �
 
 - **隔離測試**（避免動到真正的 `~/.ssh`）：先設定 `$env:USERPROFILE` 與 `$env:HOME` 為暫存資料夾，再以 `pwsh -File` 執行；`pcx.ps1` 以 `$HOME` 決定 `~\.pcx` 與 `~\.ssh` 位置。注意 `ssh.exe` 讀的是真正的設定位置。
 - **自動測試**：`pwsh -NoProfile -File tests\duplicate-host.tests.ps1`（隔離 HOME，不連線；涵蓋重複註冊、`list` 標示、teardown 警告、`forget`）。
-- **遠端 MCP 測試**：`pwsh -NoProfile -File tests\mcp.tests.ps1`（隔離 HOME；環境變數 `PCX_SSH_EXE` 指向 `tests\fake-ssh.ps1`，它模擬 ssh 與一個 stdio MCP，不連線）。涵蓋登記與拒絕、scan (各設定檔格式、合併、引號、機密隱藏、唯讀腳本檢查、勾選登記)、stdout 只有 JSON-RPC、中文原樣、結束碼、逾時、連線失敗分類、設定輸出、重新 add 保留登記。`PCX_SSH_EXE` 只影響 `Invoke-Capture` 與 `mcp`，`status` 等平行檢測仍用真的 ssh。
+- **遠端 MCP 測試**：`pwsh -NoProfile -File tests\mcp.tests.ps1`（隔離 HOME；環境變數 `PCX_SSH_EXE` 指向 `tests\fake-ssh.ps1`，它模擬 ssh 與一個 stdio MCP，不連線）。涵蓋登記與拒絕、scan (各設定檔格式、合併、引號、機密隱藏、唯讀腳本檢查、勾選登記)、stdout 只有 JSON-RPC、中文原樣、結束碼、逾時、連線失敗分類、設定輸出、重新 add 保留登記。`PCX_SSH_EXE` 影響 `Invoke-Capture`、`mcp` 與 `status` 的平行檢測。
 - **視窗精靈 MCP 測試**：`pwsh -NoProfile -File tests\gui-mcp.tests.ps1`（只在 Windows；同樣隔離 HOME 並用 `fake-ssh.ps1`）。真的建立主視窗，確認視窗換成依序回答的替身，掃描結果 / 用戶端設定對話框由計時器自動操作。涵蓋按鈕啟用狀態、清單切換、確認「否」不登記、掃描勾選改代號登記、機密 / HTTP 不可勾、測試、複製到剪貼簿（會還原原本內容）、移除，以及子行程執行 `pcx mcp add` 必被拒絕。設 `PCX_GUI_SHOT=<png>` 可另存主視窗截圖。
 - **視窗精靈防多開測試**：`pwsh -NoProfile -File tests\gui-single-instance.tests.ps1`（只在 Windows；隔離 HOME）。以子行程驗證：已持有鎖時另一個行程取不到、不同名稱互不影響、正常釋放與被強制結束後都能再開、abandoned Mutex 視為取得、從另一個行程還原最小化的視窗，以及已有精靈時再執行 `pcx gui` 會立刻 exit 0。你自己開著精靈時，最後的「帶到前景」那項會略過（你的精靈會被帶到前景），關掉精靈重跑即可完整測試。
 - **遠端 MCP 尚未實機驗證**：Windows PC2 的 PowerShell 預設 shell (`pwsh -c`) 是否原樣轉送位元組、profile 是否印出文字、用戶端關閉後遠端程序是否結束；Ubuntu 也未測。
+- **診斷 / 修復 / 復原 / 版本測試**：`pwsh -NoProfile -File tests\diagnose-repair.tests.ps1`（隔離 HOME，`fake-ssh.ps1` 依主機名稱模擬在線／逾時／拒絕／金鑰被拒，網路診斷只連 127.0.0.1 與 192.0.2.1；`PCX_NO_PING` / `PCX_NO_ARP` 關掉 ping 與 ARP 讓結果固定）。涵蓋 `[diag:]` 各分類與 IP 變動比對、`doctor`/`repair` 的 PCXCHK 解碼與確認、`forget` 確認與復原指令／`removed.jsonl`／`hosts.json.bak`、`teardown` 確認、`add` 失敗保留原註冊、`version` 比對（含 `source.json`）、`invite` 內附 `REPAIR.cmd`；`repair-remote.ps1` 以語法樹確認沒有 `sc.exe delete` / `Remove-Service`、Windows PowerShell 5.1 可解析，並在本機唯讀跑一次 `-Mode Check -Machine` 檢查輸出格式。`Test-Hosts`（status）現在也會用 `PCX_SSH_EXE`。
+- **修復腳本實機驗證（2026-12-02）**：`pcx doctor` 對 Roan、Larry（Windows 11，內建 OpenSSH）唯讀檢查成功；Larry 上 Codex 沙盒的封鎖規則只針對特定使用者 (LocalUser)，據此排除只限特定程式或使用者的封鎖規則。`-Mode Fix` / `Reinstall` 尚未在實機上執行。
 - **語法檢查**：`[System.Management.Automation.Language.Parser]::ParseFile(...)`；`.sh` 轉 LF 後 `bash -n`。
 - **修改腳本後**：`pcx invite` 會讀同資料夾的 `setup-remote.*` / `remove-remote.*`，改完請重新產生 PC2 資料夾；`pcx install` 過的機器需在專案資料夾再執行一次 `pcx install` 同步 `~\.pcx` 的副本（全域指令執行的是 `~\.pcx` 的副本，所以 `install` 會改用目前資料夾的 `pcx.ps1` 當來源；舊版沒有這個行為，需用 `pwsh -NoProfile -File .\pcx.ps1 install`）。
 - **換行**：`.sh` 一律 LF。產生資料夾與 Windows 的 `.cmd`（CRLF）由 `pcx invite` 處理。

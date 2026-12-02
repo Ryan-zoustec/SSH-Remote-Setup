@@ -121,15 +121,57 @@ pcx pc2 -File .\fix.ps1               # 在 PC2 執行本機腳本（Ubuntu 用 
 pcx put pc2 .\app.zip C:/temp/app.zip # 上傳（檔案或資料夾；Windows 遠端路徑用 C:/temp/x 形式）
 pcx get pc2 /var/log/syslog .\syslog  # 下載
 pcx list                              # 已註冊的電腦、連線目標、作業系統與 admin 狀態；同一台有多個名稱會標出
-pcx status                            # 平行檢測所有已註冊電腦是否在線（約 5 秒內；有離線時結束碼為 1）
+pcx status                            # 平行檢測所有已註冊電腦是否在線；連不上的會自動診斷原因（有離線時結束碼為 1）
 pcx clean                             # 清理「遠端存取已不存在」的註冊；離線的預設保留，確定不用再加 -IncludeOffline
-pcx forget pc2                        # 只刪 PC1 本機的註冊紀錄，不連到 PC2（舊名 pcx remove 仍可用）
+pcx forget pc2                        # 只刪 PC1 本機的註冊紀錄，不連到 PC2（會先列出並確認；舊名 pcx remove 仍可用）
+pcx doctor pc2                        # 完整診斷（唯讀）：網路 + PC2 的 sshd 服務、防火牆規則、封鎖規則、金鑰
+pcx version                           # 已安裝的 pcx 與專案資料夾是否一致
 ```
 
 - 遠端指令預設最多執行 120 秒（`-RunTimeout` 可調），連線逾時 60 秒（`-Timeout`）。
 - stdin 會被關閉，在等輸入的指令不會卡住，而是回報 `RUN_TIMEOUT`；請用非互動寫法（`apt -y`、`sudo -n`）。
 - 中文 Windows 的輸出若亂碼，加 `-Encoding 950`。
 
+## 連不上時：診斷與修復
+
+`pcx status` 遇到連不上的電腦，會在 PC1 上自動判斷原因（不需要登入 PC2）：
+
+| 診斷 | 意思 | 怎麼辦 |
+|---|---|---|
+| `[diag:PORT_CLOSED]` | 主機在線，但 22 埠沒有程式在等待 | sshd 停了，或服務登記不見了（例如執行過 `sc.exe delete sshd`）。到 PC2 執行 `REPAIR.cmd` 選 1 |
+| `[diag:PORT_FILTERED]` | 主機在線（ping 或 ARP 有回應），但 22 埠逾時 | 多半是 PC2 防火牆：pcx 規則被停用、規則只套用「私人」網路而網路被設成「公用」、來源限制、封鎖規則。到 PC2 執行 `REPAIR.cmd` |
+| `[diag:NO_RESPONSE]` | 完全沒回應 | 關機、睡眠、換網路，或 IP 變了 |
+| `[diag:IP_CHANGED]` | 依註冊時記下的電腦名稱或 MAC，找到可能的新 IP | 確認後照提示 `pcx add <名稱> <帳號>@<新 IP>`（MCP 登記會保留） |
+| `[diag:KEY_REJECTED]` | sshd 有回應，但拒絕金鑰 | PC2 重裝 OpenSSH 後還沒執行 `INSTALL.cmd`，或帳號不對 |
+
+- `pcx status <名稱> -Scan`：另外掃描同網段（/24）找開著 22 埠的電腦，並用 MAC／電腦名稱比對哪一台是它。電腦名稱與 MAC 是在 `pcx add` 時記下的，舊的註冊重新 `pcx add` 一次就會有。
+- `pcx doctor <名稱>`：連得上時，另外在 PC2 上**唯讀**檢查 sshd 服務登記、開機自動啟動、`sshd -t`、22 埠、防火牆規則（啟用、網路設定檔、來源是否被改過、群組原則是否忽略本機規則）、會擋下 22 埠的封鎖規則、pcx 金鑰與權限。
+- `pcx repair <名稱>`：連得上時，經你確認後修復可安全修復的項目（開機自動啟動、防火牆規則的啟用／網路設定檔／來源、金鑰檔權限）。不刪除任何東西、不重啟正在使用的 sshd；封鎖規則只回報，不會自動改。AI 呼叫時要加 `-Yes`，必須先取得你的同意。
+- 視窗精靈：「檢查是否在線」會把診斷結果簡短顯示在清單上；選取電腦後按「診斷連線問題 (doctor)」，有可自動修復的項目會問你要不要修。
+
+**連不上時只能在 PC2 本機修**：對安裝資料夾裡的 `REPAIR.cmd` 按右鍵「以系統管理員身分執行」。它先診斷（不改任何東西），再讓你選：
+
+1. **自動修復**：sshd 服務登記不見了就用原本的 `sshd.exe` 補回、設成開機自動啟動並啟動、修正防火牆規則。
+2. **移除並重裝 OpenSSH**：先列出會動到的東西，要輸入 `YES` 才會進行。`C:\ProgramData\ssh` 只會**改名備份**成 `ssh.old-日期時間`；主機金鑰、授權金鑰與 pcx 安裝紀錄會從備份複製回來（PC1 不會出現主機金鑰變更警告），`sshd_config` 回到預設值。Windows 內建的 OpenSSH 不會被移除（離線電腦無法重新下載）；離線安裝版用內附的 MSI 重裝。最後重新套用 pcx 的設定。
+   絕不使用 `sc.exe delete sshd`：刪掉內建 OpenSSH 的服務登記後，MSI 重裝會失敗（1603），離線電腦也無法從 Windows Update 補回。
+
+舊的安裝資料夾沒有 `REPAIR.cmd`：在 PC1 執行 `pcx invite windows` 重新產生即可。
+
+### 誤刪了註冊
+
+`pcx forget` / `clean` / `teardown` 會先列出要刪的電腦（含 MCP 登記）並要你確認，刪除後印出一行復原指令，例如：
+
+```
+若是誤刪 Roan，用這一行復原 (金鑰仍在 PC2 上時不需要密碼): pcx add Roan User@192.168.0.38
+  Roan 的 MCP 登記也一併刪除了；需要時請由你本人在終端機重新登記:
+    pcx mcp add Roan unity 'uvx --from mcpforunityserver==10.1.0 mcp-for-unity --transport stdio'
+```
+
+所有移除紀錄都附加在 `~\.pcx\removed.jsonl`，上一版註冊檔在 `~\.pcx\hosts.json.bak`。MCP 登記不會自動恢復，要由你本人重新登記。
+
+### 已安裝的 pcx 與專案資料夾不一致
+
+直接打 `pcx`（包含 AI 工具與 MCP 用戶端）用的是 `~\.pcx` 裡的已安裝副本。`git pull` 之後沒有再 `pcx install`，就會跑到舊版；用舊副本 `pcx invite` 產生的安裝資料夾也會混入舊腳本。`pcx version`、`pcx status`、`pcx guide` 與視窗精靈會比對兩邊的檔案，不一致時提示 `[hint:VERSION_MISMATCH]`（視窗精靈會直接問你要不要更新）。`pcx install` 會記下專案資料夾的位置，之後在任何資料夾都能比對。
 ## 使用 PC2 上的 MCP
 
 `pcx mcp` 讓 PC1 的 AI 工具（Claude Code、Codex 等 MCP 用戶端）使用**裝在 PC2 上的 stdio 版 MCP**：pcx 經 SSH 在 PC2 啟動它，把 stdin/stdout 原樣接回 PC1。不開任何連接埠，也不改 PC2 的設定。
@@ -172,8 +214,9 @@ pcx mcp list                                 # 列出登記；pcx mcp remove pc2
 | 連 OpenSSH Server 也一併卸載 | `teardown` / `uninstall` 加 `-UninstallServer` |
 | 遠端移除失敗也照樣清 PC1 | `uninstall` 加 `-Force`（PC2 會留著你的金鑰授權） |
 | PC1 已不在手邊，直接在 PC2 移除 | Windows：雙擊資料夾裡的 `REMOVE.cmd`　Ubuntu：`bash remove.sh` |
+| PC2 的 SSH 壞了，想修好或重裝 | 在 PC2 執行 `REPAIR.cmd`（見「連不上時：診斷與修復」） |
 
-同一台主機有多個名稱時，`teardown` 會先警告並要你確認（`-Yes` 略過），成功後所有指向它的名稱都會取消註冊；只想刪掉多出來的名稱請用 `forget`。
+`teardown` 與 `forget` 會先列出要移除的內容並要你確認（`-Yes` 略過；AI 呼叫時必須先取得你的同意），刪除後印出一行復原指令。同一台主機有多個名稱時，`teardown` 會另外警告，成功後所有指向它的名稱都會取消註冊；只想刪掉多出來的名稱請用 `forget`。
 
 PC2 依安裝時記下的「原本狀態」還原：只移除 pcx 自己的金鑰（其他金鑰保留）、還原防火牆規則、密碼登入設定、預設 shell 與 `LocalAccountTokenFilterPolicy`、撤銷免密碼 sudo；SSH 若是 pcx 裝的或原本沒在執行就停用，原本就在用的雲端 VM 不會被關掉。
 PC1 會刪除 `pcx` 指令、`~\.pcx`、專用金鑰 `id_ed25519_pcx`、`~/.ssh/config` 裡 pcx 的區塊。
