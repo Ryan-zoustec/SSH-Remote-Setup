@@ -34,7 +34,7 @@
 
 視窗精靈的遠端 MCP：選取電腦後，電腦清單下方的第二個 ListView 直接讀 `hosts.json` 顯示 `mcp` 登記（等同 `pcx mcp list`，不連線）。掃描、測試、設定、移除都以子行程執行 `pcx mcp ...`；掃描與設定加 `-Json`，精靈用 `ConvertFrom-Json` 解析後顯示在表格 / 設定視窗（這兩步以 `Quiet` 執行：輸出不逐行印到輸出區，失敗時才補印）。登記是例外：子行程的 stdin 被重導，`pcx mcp add` 必定拒絕，所以精靈在自己的行程呼叫 `Save-McpEntry`，前面一律先跳 `Confirm-GuiMcpRegister` 確認視窗（內容同 `Register-Mcp`，預設按鈕「否」）。能點按鈕的就是使用者本人，這與終端機輸入 y 等價；AI 不能開精靈（`pcx gui` 在 stdin 被重導時拒絕）。
 
-`pcx invite` 會把 `setup-*` / `remove-*` 原樣複製成「給 PC2 的明文資料夾」（`pcx-pc2-windows` 或 `pcx-pc2-ubuntu`，內含 `pcx.pub`、`INSTALL.cmd` / `install.sh`、`REMOVE.cmd` / `remove.sh`、`README.txt`）。`-SingleFile` 才會產生 base64 內嵌的單一檔案。
+`pcx invite` 會把 `setup-*` / `remove-*` 原樣複製成「給 PC2 的明文資料夾」（`pcx-pc2-windows` 或 `pcx-pc2-ubuntu`，內含 `pcx.pub`、`INSTALL.cmd` / `install.sh`、`REMOVE.cmd` / `remove.sh`、`README.txt`）。Windows 資料夾另含 `OpenSSH-<Win64|ARM64>-v*.msi` 與 `openssh-msi.sha256`：PC2 預設視為離線，`Get-OpenSshMsi` 在 PC1 從 GitHub releases API 取最新 Win32-OpenSSH MSI，核對 API 的 `digest` (SHA256) 與 Microsoft Authenticode 簽章，快取於 `~\.pcx\cache`；`setup-remote.ps1` 沒有 sshd 服務時先比對 SHA256 再 `msiexec /i ... ADDLOCAL=Server /qn`，停用 MSI 自帶、對所有來源開放的防火牆規則，並在狀態檔記 `installMethod=msi` 與 `msiProductCode` 供移除。`-NoBundle` 改走 Windows Update。`-SingleFile` 才會產生 base64 內嵌的單一檔案（不內附 MSI）。
 
 ## 3. 架構與資料流
 
@@ -67,7 +67,7 @@ PC1: AI CLI ──呼叫──> pcx.ps1 ──ssh/scp──> PC2: sshd ──> �
 | 指令 | 說明 |
 |---|---|
 | `install` | 複製腳本到 `~\.pcx`，建立 `pcx.cmd` |
-| `invite windows\|ubuntu` | 產生給 PC2 的資料夾；選項 `-AllowFrom`、`-DisablePassword`、`-UpgradeServer`、`-PasswordlessSudo`、`-SingleFile`、`-Out` |
+| `invite windows\|ubuntu` | 產生給 PC2 的資料夾；選項 `-AllowFrom`、`-DisablePassword`、`-UpgradeServer`、`-PasswordlessSudo`、`-SingleFile`、`-Out`、`-Arch`、`-NoBundle`、`-SkipInstall` |
 | `add 名稱 user@主機` | 註冊並測試；選項 `-Port`、`-Key`、`-Jump`；同一台（位址+埠+帳號+跳板機）已用別的名稱註冊時回報 `DUPLICATE_HOST`，`-Force` 才並存 |
 | `<名稱> "<指令>"` / `-File` | 遠端執行；`-RunTimeout`（預設 120）、`-Timeout`（連線，預設 60）、`-Encoding` |
 | `put` / `get` | 以 `scp -r` 傳檔 |
@@ -113,8 +113,8 @@ PC1: AI CLI ──呼叫──> pcx.ps1 ──ssh/scp──> PC2: sshd ──> �
 
 | 來源 | 代碼 |
 |---|---|
-| `pcx.ps1` | `HOST_NOT_REGISTERED` `DUPLICATE_HOST` `SSH_CLIENT_MISSING` `HOSTKEY_CHANGED` `KEY_UNREADABLE` `NETWORK_BLOCKED` `DNS_FAILED` `AUTH_REJECTED` `SSH_NOT_RUNNING` `UNREACHABLE` `CONNECT_FAILED` `SUDO_PASSWORD_REQUIRED` `ADMIN_REQUIRED` `NO_ADMIN` `RUN_TIMEOUT` `HARDEN_PRECHECK_FAILED` `HARDEN_FAILED` `HARDEN_VERIFY_FAILED` `HARDEN_NOT_EFFECTIVE` `INVALID_ALLOW_FROM` `TEARDOWN_FAILED` `UNINSTALL_PARTIAL` `MCP_NEEDS_USER` `MCP_NOT_REGISTERED` `MCP_TEST_FAILED` `MCP_SCAN_FAILED`（另有提示 `[hint:MCP_STDOUT_NOISE]`） |
-| `setup-remote.ps1` | `INVALID_ALLOW_FROM` `WINDOWS_CAPABILITY_QUERY_FAILED` `OPENSSH_NOT_AVAILABLE` `OPENSSH_INSTALL_FAILED` `SSHD_START_FAILED` `NO_IP_ADDRESS` |
+| `pcx.ps1` | `OPENSSH_MSI_DOWNLOAD_FAILED` `OPENSSH_MSI_UNTRUSTED` `HOST_NOT_REGISTERED` `DUPLICATE_HOST` `SSH_CLIENT_MISSING` `HOSTKEY_CHANGED` `KEY_UNREADABLE` `NETWORK_BLOCKED` `DNS_FAILED` `AUTH_REJECTED` `SSH_NOT_RUNNING` `UNREACHABLE` `CONNECT_FAILED` `SUDO_PASSWORD_REQUIRED` `ADMIN_REQUIRED` `NO_ADMIN` `RUN_TIMEOUT` `HARDEN_PRECHECK_FAILED` `HARDEN_FAILED` `HARDEN_VERIFY_FAILED` `HARDEN_NOT_EFFECTIVE` `INVALID_ALLOW_FROM` `TEARDOWN_FAILED` `UNINSTALL_PARTIAL` `MCP_NEEDS_USER` `MCP_NOT_REGISTERED` `MCP_TEST_FAILED` `MCP_SCAN_FAILED`（另有提示 `[hint:MCP_STDOUT_NOISE]`） |
+| `setup-remote.ps1` | `INVALID_ALLOW_FROM` `WINDOWS_UPDATE_DISABLED` `WINDOWS_CAPABILITY_QUERY_FAILED` `WINDOWS_CAPABILITY_QUERY_TIMEOUT` `OPENSSH_NOT_AVAILABLE` `OPENSSH_MSI_ARCH_MISMATCH` `OPENSSH_MSI_HASH_MISMATCH` `OPENSSH_MSI_MISSING` `OPENSSH_NOT_INSTALLED` `OPENSSH_INSTALL_FAILED` `OPENSSH_INSTALL_TIMEOUT` `SSHD_START_FAILED` `SETUP_UNEXPECTED_ERROR` `NO_IP_ADDRESS` |
 | `setup-remote.sh` | `INVALID_ALLOW_FROM` `NOT_DEBIAN` `NO_SYSTEMD` `APT_FAILED` `APT_UPGRADE_FAILED` `SSHD_START_FAILED` `SUDOERS_INVALID` `NO_IP_ADDRESS` |
 | harden 遠端腳本 | `HARDEN_NO_SUDO` `HARDEN_NO_ADMIN` `HARDEN_FAILED`（Ubuntu：`sshd -t` 失敗，已還原） |
 

@@ -57,6 +57,9 @@ if (-not $state) {
             Remove-NetFirewallRule -Name $ruleName
         }
     }
+    if ($state.PSObject.Properties.Name -contains 'disabledRules') {
+        foreach ($n in @($state.disabledRules)) { if ($n) { Set-NetFirewallRule -Name $n -Enabled True -ErrorAction SilentlyContinue } }
+    }
     # 5. 服務：pcx 裝的、或原本沒在執行 => 停用；否則維持執行並套用還原後的設定
     if (Get-Service sshd -ErrorAction SilentlyContinue) {
         if ($state.installedServer -or -not $state.wasRunning) {
@@ -67,8 +70,16 @@ if (-not $state) {
         }
     }
     if ($UninstallServer -and $state.installedServer) {
-        $cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' | Select-Object -First 1
-        if ($cap.State -eq 'Installed') { Remove-WindowsCapability -Online -Name $cap.Name | Out-Null }
+        if ($state.PSObject.Properties.Name -contains 'installMethod' -and $state.installMethod -eq 'msi') {
+            # 離線安裝的 Win32-OpenSSH MSI：用 msiexec 移除 (不需要網路)
+            if ($state.msiProductCode) {
+                $p = Start-Process msiexec.exe -ArgumentList @('/x', $state.msiProductCode, '/qn', '/norestart') -Wait -PassThru -WindowStyle Hidden
+                if ($p.ExitCode -notin 0, 3010, 1605) { Write-Warning "移除 OpenSSH Server 失敗 (msiexec 結束碼 $($p.ExitCode))，請到「設定 > 應用程式」手動移除 OpenSSH。" }
+            } else { Write-Warning '找不到 OpenSSH MSI 的產品代碼，請到「設定 > 應用程式」手動移除 OpenSSH。' }
+        } else {
+            $cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' | Select-Object -First 1
+            if ($cap.State -eq 'Installed') { Remove-WindowsCapability -Online -Name $cap.Name | Out-Null }
+        }
     }
     Remove-Item $stateFile -Force -ErrorAction SilentlyContinue
     Write-Host '已還原：金鑰、防火牆、SSH 設定、管理員遠端權限原則與服務都回到安裝前的狀態。'

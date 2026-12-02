@@ -29,6 +29,7 @@
   add 的選項:    -Port 22  -Key <已有的私鑰，例如雲端 VM 的 .pem>  -Jump <user@跳板機>  -Force (同一台已用別的名稱註冊時仍要新增)
   invite 的選項: -AllowFrom <LocalSubnet | 192.168.1.0/24 | 100.64.0.0/10 | Any>  -DisablePassword (安裝時就關閉密碼登入，建議改用 pcx harden)
                  -UpgradeServer (Ubuntu：順便升級 openssh-server)  -PasswordlessSudo (Ubuntu：授權免密碼 sudo，等同 root，請謹慎)  -Out <名稱>
+                 Windows 預設內附 OpenSSH Server 安裝檔讓 PC2 離線安裝 (PC1 會從 GitHub 下載)；-Arch arm64 (ARM 版 PC2)  -NoBundle (PC2 能上網時不內附)  -SkipInstall (PC2 已裝好 OpenSSH，只設定金鑰與防火牆)
   執行的選項:    -RunTimeout 120 (遠端指令總逾時秒數)  -Timeout 60 (連線逾時)  -Encoding utf-8 (遠端輸出亂碼時改 950)
   teardown / uninstall 的選項: -UninstallServer  -Yes (不詢問)；uninstall 另有 -All  -Force (遠端失敗也繼續清本機)
 
@@ -48,6 +49,9 @@ param(
     [switch]$UpgradeServer,
     [switch]$PasswordlessSudo,
     [switch]$SingleFile,
+    [switch]$NoBundle,
+    [switch]$SkipInstall,
+    [ValidateSet('x64', 'arm64')][string]$Arch = 'x64',
     [string]$File,
     [string]$Out,
     [int]$Timeout = 60,
@@ -173,6 +177,43 @@ function Assert-Host($name) {
     }
     return $h[$name]
 }
+# 給離線 PC2 用的 OpenSSH Server 安裝檔 (Microsoft 官方 Win32-OpenSSH MSI)：在 PC1 下載並驗證，快取於 ~\.pcx\cache
+function Get-OpenSshMsi([string]$arch) {
+    $tag = if ($arch -eq 'arm64') { 'ARM64' } else { 'Win64' }
+    $cache = Join-Path $PcxDir 'cache'
+    New-Item -ItemType Directory -Force -Path $cache | Out-Null
+    $file = $null
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/PowerShell/Win32-OpenSSH/releases/latest' -Headers @{ 'User-Agent' = 'pcx' } -TimeoutSec 30
+        $asset = @($rel.assets | Where-Object { $_.name -like "OpenSSH-$tag-v*.msi" })[0]
+        if (-not $asset) { throw "最新版 ($($rel.tag_name)) 沒有 OpenSSH-$tag 的 MSI" }
+        $file = Join-Path $cache $asset.name
+        $want = if ($asset.digest -match '^sha256:([0-9a-f]{64})$') { $Matches[1] } else { $null }
+        if (-not (Test-Path $file) -or ($want -and (Get-FileHash $file -Algorithm SHA256).Hash -ne $want)) {
+            Write-Host "從 GitHub 下載 OpenSSH Server 安裝檔 $($asset.name) ($([math]::Round($asset.size / 1MB, 1)) MB，版本 $($rel.tag_name)) ..."
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "$file.part" -UseBasicParsing -TimeoutSec 300
+            Move-Item "$file.part" $file -Force
+            if ($want -and (Get-FileHash $file -Algorithm SHA256).Hash -ne $want) { Remove-Item $file -Force; throw '下載的檔案 SHA256 與 GitHub 公布的不符' }
+        }
+    } catch {
+        $msg = $_.Exception.Message
+        $file = Get-ChildItem $cache -Filter "OpenSSH-$tag-v*.msi" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
+        if (-not $file) {
+            Write-ErrorRequest 'OPENSSH_MSI_DOWNLOAD_FAILED' "無法下載給離線 PC2 用的 OpenSSH Server 安裝檔: $msg" "請確認 PC1 能連 github.com 後重試；或手動從 https://github.com/PowerShell/Win32-OpenSSH/releases 下載 OpenSSH-$tag-v*.msi 放到 $cache 再重跑；PC2 能上網 (或已裝好 OpenSSH Server) 時可加 -NoBundle 略過。"
+            exit 1
+        }
+        Write-Warning "無法連線 GitHub ($msg)，改用快取的 $(Split-Path $file -Leaf)。"
+    }
+    # 必須是 Microsoft 簽章的檔案
+    $sig = Get-AuthenticodeSignature -LiteralPath $file
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+        Write-ErrorRequest 'OPENSSH_MSI_UNTRUSTED' "$file 的數位簽章不是有效的 Microsoft 簽章 ($($sig.Status))。" "請刪除這個檔案後重新執行 pcx invite windows，讓 pcx 重新下載。"
+        exit 1
+    }
+    return [pscustomobject]@{ Path = $file; Name = (Split-Path $file -Leaf); Sha256 = (Get-FileHash $file -Algorithm SHA256).Hash }
+}
+
 function ConvertTo-B64([string]$path, [switch]$Lf) {
     $t = Get-Content -LiteralPath $path -Raw
     if ($Lf) { $t = $t -replace "`r`n", "`n" }
@@ -540,6 +581,7 @@ PC2 = 要被操作的電腦 (Windows 或 Ubuntu)。PC2 只開 OpenSSH，不裝 A
                                   (目前這個終端機請用 & <資料夾>\pcx.ps1 代替 pcx)
      pcx invite windows           或 pcx invite ubuntu
    會產生明文資料夾 pcx-pc2-windows / pcx-pc2-ubuntu (腳本 + 你的公鑰 + README.txt，沒有任何編碼)。
+   Windows 版另含 Microsoft 官方 OpenSSH Server 安裝檔 (約 7 MB)，PC2 不需要網路就能安裝。
    加 -SingleFile 改產生單一檔案；-Out <名稱> 指定輸出名稱。
 
 2) PC2：把整個資料夾複製過去 (隨身碟、雲端硬碟、scp 皆可) 後執行
@@ -602,7 +644,10 @@ Windows Update 失敗、apt 被鎖住等)，會印出固定格式的區塊：
   MCP_TEST_FAILED         pcx mcp test 沒有得到正確回應 (程式不存在、不是 stdio MCP、逾時)
   MCP_SCAN_FAILED         pcx mcp scan 讀不到 PC2 上的設定檔
   PC2 安裝腳本的問題：
-    Windows  WINDOWS_CAPABILITY_QUERY_FAILED / OPENSSH_NOT_AVAILABLE / OPENSSH_INSTALL_FAILED / SSHD_START_FAILED / NO_IP_ADDRESS
+    Windows  WINDOWS_UPDATE_DISABLED / WINDOWS_CAPABILITY_QUERY_FAILED / WINDOWS_CAPABILITY_QUERY_TIMEOUT / OPENSSH_NOT_AVAILABLE /
+             OPENSSH_MSI_ARCH_MISMATCH / OPENSSH_MSI_HASH_MISMATCH / OPENSSH_MSI_MISSING / OPENSSH_NOT_INSTALLED / OPENSSH_INSTALL_FAILED / OPENSSH_INSTALL_TIMEOUT /
+             SSHD_START_FAILED / SETUP_UNEXPECTED_ERROR / NO_IP_ADDRESS (詳情在 PC2 資料夾的 pcx-install-*.log)
+  產生安裝資料夾 (pcx invite windows)：OPENSSH_MSI_DOWNLOAD_FAILED / OPENSSH_MSI_UNTRUSTED
     Ubuntu   NOT_DEBIAN / NO_SYSTEMD / APT_FAILED / APT_UPGRADE_FAILED / SSHD_START_FAILED / SUDOERS_INVALID / NO_IP_ADDRESS
 '@
 env = @'
@@ -619,7 +664,7 @@ env = @'
 參數一覽：
   add       -Port 22  -Key <私鑰>  -Jump <user@跳板機>  -Force (同一台已用別的名稱註冊時仍要新增)
   invite    -AllowFrom <LocalSubnet | 網段 | 100.64.0.0/10 | Any>  -DisablePassword  -UpgradeServer
-            -PasswordlessSudo (僅 Ubuntu，等同 root)  -SingleFile  -Out <名稱>
+            -PasswordlessSudo (僅 Ubuntu，等同 root)  -SingleFile  -Out <名稱>  -Arch x64|arm64  -NoBundle  -SkipInstall (僅 Windows)
   執行      -RunTimeout 120 (遠端指令總逾時秒數)  -Timeout 60 (連線逾時)  -Encoding utf-8 (亂碼改 950)
   status/clean   -Timeout 5  -IncludeOffline  -Yes
   teardown/uninstall   -UninstallServer  -Yes (不詢問)；uninstall 另有 -All  -Force (遠端失敗也繼續清本機)
@@ -1162,7 +1207,16 @@ exit $LASTEXITCODE
             foreach ($f in 'setup-remote.ps1', 'remove-remote.ps1') {
                 [IO.File]::WriteAllText((Join-Path $dir $f), (Get-Content (Join-Path $PSScriptRoot $f) -Raw -Encoding utf8), $bom)
             }
+            # PC2 預設視為離線：內附 OpenSSH Server 安裝檔與其 SHA256，PC2 不需要連 Windows Update
+            Get-ChildItem $dir -Filter 'OpenSSH-*.msi' -ErrorAction SilentlyContinue | Remove-Item -Force
+            Remove-Item (Join-Path $dir 'openssh-msi.sha256') -Force -ErrorAction SilentlyContinue
+            if (-not $NoBundle -and -not $SkipInstall) {
+                $msi = Get-OpenSshMsi $Arch
+                Copy-Item -LiteralPath $msi.Path (Join-Path $dir $msi.Name) -Force
+                [IO.File]::WriteAllText((Join-Path $dir 'openssh-msi.sha256'), "$($msi.Sha256)  $($msi.Name)`n", $utf8)
+            }
             $flag = if ($DisablePassword) { ' -DisablePasswordLogin' } else { '' }
+            if ($SkipInstall) { $flag += ' -SkipInstall' } elseif (-not $NoBundle) { $flag += ' -Offline' }
             $bat = @'
 @echo off
 chcp 65001 >nul
@@ -1201,22 +1255,25 @@ pause
         $sudoLine = if ($PasswordlessSudo -and $os -eq 'ubuntu') { "`n  4. 授權此帳號免密碼 sudo (等同 root)；移除時會一併撤銷" }
                     elseif ($os -eq 'windows') { "`n  4. 本機管理員帳號：設定 LocalAccountTokenFilterPolicy=1，讓 SSH 登入取得完整管理員權限 (也適用 SMB/WinRM 等遠端登入；移除時還原原值)" } else { '' }
         $sshdLine = if ($os -eq 'ubuntu' -and $AllowFrom -notmatch '(^|,)\s*Any\s*(,|$)') { "`n  5. sshd 設定：不在允許來源的連線一律不接受密碼登入 (即使 ufw 沒啟用也有效)；移除時還原" } else { '' }
+        $bundleNote = if ($os -eq 'windows' -and $SkipInstall) { ' (略過：這台電腦須已裝好 OpenSSH Server，只做下面的設定)' } elseif ($os -eq 'windows' -and -not $NoBundle) { " (若尚未安裝：使用資料夾內附的 Microsoft 官方 OpenSSH 安裝檔 $($msi.Name)，先比對 openssh-msi.sha256 再安裝，不需要網路)" } elseif ($os -eq 'windows') { ' (若尚未安裝：從 Windows Update 下載，PC2 需要能上網)' } else { '' }
+        $logLine = if ($os -eq 'windows') { "`n安裝記錄: 每次執行 INSTALL.cmd 都會在這個資料夾留下 pcx-install-日期時間.log (畫面輸出 + 環境與失敗時的診斷資訊，只存在本機)。安裝有問題時，把這個檔案傳給 PC1 判斷。" } else { '' }
         $readme = @"
 這個資料夾是由 pcx 產生，用來讓另一台電腦 (PC1) 透過 SSH 管理這台電腦。內容全部是明文，可直接用文字編輯器檢視。
 
 會做的事:
-  1. 安裝並啟動 OpenSSH Server
+  1. 安裝並啟動 OpenSSH Server$bundleNote
   2. 防火牆只允許指定來源連入 22 埠 (來源: $AllowFrom；Ubuntu 需 ufw 已啟用)
   3. 把 pcx.pub (PC1 的公鑰) 加入授權金鑰，並加上 from= (只接受來自上述來源的連線；LocalSubnet 代表私有網段) 與 restrict (關閉轉發)；$pwLine$sudoLine$sshdLine
 不會做的事: 不連到任何網路伺服器、不收集資料、不安裝其他程式。
 
 使用: $how
-移除會依安裝前的狀態還原所有變更。
+移除會依安裝前的狀態還原所有變更。$logLine
 "@
         [IO.File]::WriteAllText((Join-Path $dir 'README.txt'), $readme, $utf8)
         $Out = $dir
         $how2 = $how
     } elseif ($os -eq 'windows') {
+        Write-Warning '-SingleFile 不內附 OpenSSH 安裝檔：PC2 必須已裝好 OpenSSH Server 或能連 Windows Update。離線 PC2 請改用資料夾模式 (不加 -SingleFile)。'
         $strip = { param($p) [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(((Get-Content (Join-Path $PSScriptRoot $p) -Raw) -replace '(?m)^#Requires.*\r?\n', ''))) }
         $b64  = & $strip 'setup-remote.ps1'
         $rm64 = & $strip 'remove-remote.ps1'
@@ -1439,6 +1496,7 @@ if ($cfgLines.Count -lt $orig.Count -or $newMatch -ne $origMatch) { Write-Host '
 $tmp = "$cfg.pcx-new"
 $cfgLines | Set-Content $tmp -Encoding ascii
 $sshd = Join-Path $env:WINDIR 'System32\OpenSSH\sshd.exe'
+if (-not (Test-Path $sshd)) { $svcPath = (Get-CimInstance Win32_Service -Filter "Name='sshd'" -ErrorAction SilentlyContinue).PathName; if ($svcPath) { $sshd = $svcPath.Trim('"') } }
 if (-not (Test-Path $sshd)) { $c = Get-Command sshd.exe -ErrorAction SilentlyContinue; if ($c) { $sshd = $c.Source } }
 if (Test-Path $sshd) {
     $chk = & $sshd -t -f $tmp 2>&1
