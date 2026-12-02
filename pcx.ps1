@@ -104,6 +104,9 @@ function Write-SshErrorRequest([string]$text, [string]$name) {
 
 # 依遠端指令的輸出判斷是否因權限不足失敗；有輸出則回傳 $true
 function Write-PrivilegeErrorRequest([string]$text, [string]$name, $info) {
+    # PowerShell 執行原則擋下 profile.ps1 (或 .ps1 腳本) 時，錯誤 ID 是單獨的 "UnauthorizedAccess"，
+    # 與管理員權限無關；這行若留著，每個非 0 的結束碼都會被誤判成 ADMIN_REQUIRED。
+    $text = $text -replace '(?m)FullyQualifiedErrorId\s*:\s*UnauthorizedAccess\s*$', ''
     if ($text -match 'sudo: a password is required|sudo: no tty present|sudo: a terminal is required') {
         Write-ErrorRequest 'SUDO_PASSWORD_REQUIRED' "$name 上的 sudo 需要輸入密碼，pcx 是非互動式，無法代為輸入。" "請選擇其一: (1) 在 $name 設定免密碼 sudo (重新產生安裝資料夾時加 -PasswordlessSudo，注意等同給予 root 權限)；(2) 由你在 $name 本機自行執行該指令；(3) 改用不需要 root 的做法。我不會也不應該取得你的密碼。"
     } elseif ($text -match 'Access is denied|requested operation requires elevation|拒絕存取|需要提升|UnauthorizedAccess') {
