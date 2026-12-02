@@ -31,7 +31,7 @@ pcx invite windows                # or: pcx invite ubuntu
 
 **2. PC2: copy the whole folder over and run it**
 
-- Windows: double-click `INSTALL.cmd`. It requests administrator rights through UAC by itself (right-click "Run as administrator" also works). The first install downloads OpenSSH Server from Windows Update, usually 1-5 minutes; progress is printed every 30 seconds, and after 20 minutes it stops and explains why (usually no internet, the Windows Update service disabled, or WSUS blocking it). Don't click inside the window while it runs: console selection pauses the program.
+- Windows: double-click `INSTALL.cmd`. It requests administrator rights through UAC by itself (right-click "Run as administrator" also works). The first install downloads OpenSSH Server from Windows Update, usually 1-5 minutes; progress is printed every 30 seconds, and after 20 minutes it stops and explains why (usually no internet, the Windows Update service disabled, or WSUS blocking it). Don't click inside the window while it runs: console selection pauses the program. Every run leaves `pcx-install-<date-time>.log` in the folder (screen output plus environment and, on failure, diagnostics: Windows Update/WSUS settings, the tail of the DISM/CBS logs, sshd state and events); if the install has problems, send it back to PC1.
 - Ubuntu: `bash install.sh` (runs through sudo).
 
 At the end it prints the IP and a ready-to-copy `pcx add ...` command.
@@ -93,7 +93,7 @@ Do what the "需要" (need) line says, then continue. An AI agent that sees this
 | Rights and execution | `NO_ADMIN`, `ADMIN_REQUIRED`, `SUDO_PASSWORD_REQUIRED`, `RUN_TIMEOUT` |
 | Remote MCP | `MCP_NEEDS_USER`, `MCP_NOT_REGISTERED`, `MCP_TEST_FAILED`, `MCP_SCAN_FAILED` |
 | harden / removal | `HARDEN_PRECHECK_FAILED`, `HARDEN_NO_ADMIN`, `HARDEN_NO_SUDO`, `HARDEN_FAILED`, `HARDEN_VERIFY_FAILED`, `HARDEN_NOT_EFFECTIVE`, `TEARDOWN_FAILED`, `UNINSTALL_PARTIAL` |
-| PC2 install (Windows) | `INVALID_ALLOW_FROM`, `WINDOWS_UPDATE_DISABLED`, `WINDOWS_CAPABILITY_QUERY_FAILED`, `WINDOWS_CAPABILITY_QUERY_TIMEOUT`, `OPENSSH_NOT_AVAILABLE`, `OPENSSH_INSTALL_FAILED`, `OPENSSH_INSTALL_TIMEOUT`, `SSHD_START_FAILED`, `NO_IP_ADDRESS` |
+| PC2 install (Windows) | `INVALID_ALLOW_FROM`, `WINDOWS_UPDATE_DISABLED`, `WINDOWS_CAPABILITY_QUERY_FAILED`, `WINDOWS_CAPABILITY_QUERY_TIMEOUT`, `OPENSSH_NOT_AVAILABLE`, `OPENSSH_INSTALL_FAILED`, `OPENSSH_INSTALL_TIMEOUT`, `SSHD_START_FAILED`, `SETUP_UNEXPECTED_ERROR`, `NO_IP_ADDRESS` |
 | PC2 install (Ubuntu) | `INVALID_ALLOW_FROM`, `NOT_DEBIAN`, `NO_SYSTEMD`, `APT_FAILED`, `APT_UPGRADE_FAILED`, `SSHD_START_FAILED`, `SUDOERS_INVALID`, `NO_IP_ADDRESS` |
 
 See `pcx help errors` for what each code means.

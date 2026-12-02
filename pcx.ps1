@@ -1185,6 +1185,7 @@ pause
         $sudoLine = if ($PasswordlessSudo -and $os -eq 'ubuntu') { "`n  4. 授權此帳號免密碼 sudo (等同 root)；移除時會一併撤銷" }
                     elseif ($os -eq 'windows') { "`n  4. 本機管理員帳號：設定 LocalAccountTokenFilterPolicy=1，讓 SSH 登入取得完整管理員權限 (也適用 SMB/WinRM 等遠端登入；移除時還原原值)" } else { '' }
         $sshdLine = if ($os -eq 'ubuntu' -and $AllowFrom -notmatch '(^|,)\s*Any\s*(,|$)') { "`n  5. sshd 設定：不在允許來源的連線一律不接受密碼登入 (即使 ufw 沒啟用也有效)；移除時還原" } else { '' }
+        $logLine = if ($os -eq 'windows') { "`n安裝記錄: 每次執行 INSTALL.cmd 都會在這個資料夾留下 pcx-install-日期時間.log (畫面輸出 + 環境與失敗時的診斷資訊，只存在本機)。安裝有問題時，把這個檔案傳給 PC1 判斷。" } else { '' }
         $readme = @"
 這個資料夾是由 pcx 產生，用來讓另一台電腦 (PC1) 透過 SSH 管理這台電腦。內容全部是明文，可直接用文字編輯器檢視。
 
@@ -1195,7 +1196,7 @@ pause
 不會做的事: 不連到任何網路伺服器、不收集資料、不安裝其他程式。
 
 使用: $how
-移除會依安裝前的狀態還原所有變更。
+移除會依安裝前的狀態還原所有變更。$logLine
 "@
         [IO.File]::WriteAllText((Join-Path $dir 'README.txt'), $readme, $utf8)
         $Out = $dir

@@ -13,6 +13,70 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+# 0. 安裝記錄：整個過程 (含診斷資訊) 寫到腳本旁的 pcx-install-*.log，資料夾不能寫時改放 %TEMP%
+$logName = 'pcx-install-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)
+$LogFile = Join-Path $PSScriptRoot $logName
+try { [IO.File]::WriteAllText($LogFile, '') } catch { $LogFile = Join-Path $env:TEMP $logName }
+try { Start-Transcript -LiteralPath $LogFile -Force | Out-Null } catch { $LogFile = $null }
+
+# 讀記錄檔最後幾行 (CBS.log 等可能被系統鎖住，用共用模式讀)
+function Get-LogTail([string]$path, [int]$lines = 40) {
+    if (-not (Test-Path -LiteralPath $path)) { return "(找不到 $path)" }
+    try {
+        $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+        try {
+            $len = [Math]::Min($fs.Length, 200KB); [void]$fs.Seek(-$len, 'End')
+            $buf = New-Object byte[] $len; [void]$fs.Read($buf, 0, $len)
+        } finally { $fs.Dispose() }
+        $text = [Text.Encoding]::UTF8.GetString($buf) -replace "`0", ''
+        return (@($text -split "`r?`n") | Select-Object -Last $lines) -join "`n"
+    } catch { return "(無法讀取 $path : $($_.Exception.Message))" }
+}
+
+# 診斷資訊：先收集在記憶體，結束時接在記錄檔最後 (不印在畫面上，畫面保持簡潔)
+$Diag = New-Object System.Collections.Generic.List[string]
+function Write-Diag([string]$title, [scriptblock]$block) {
+    if (-not $LogFile) { return }
+    try { $text = (& $block 2>&1 | Out-String -Width 200).TrimEnd() } catch { $text = "(失敗: $($_.Exception.Message))" }
+    $Diag.Add("===== $title =====`r`n$text`r`n")
+}
+# 結束記錄：停止 transcript，接上診斷資訊，並在畫面上指出記錄檔位置
+function Close-Log([string]$hint) {
+    if (-not $LogFile) { return }
+    try { Stop-Transcript | Out-Null } catch { }
+    try { [IO.File]::AppendAllText($LogFile, "`r`n" + ($Diag -join "`r`n"), (New-Object Text.UTF8Encoding $false)) } catch { }
+    Write-Host "  記錄: $LogFile$hint"
+}
+
+function Write-FailureDiag([string]$code) {
+    if ($code -match 'CAPABILITY|OPENSSH|WINDOWS_UPDATE') {
+        Write-Diag 'Windows Update 服務' { Get-Service wuauserv, bits, TrustedInstaller -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize }
+        Write-Diag 'Windows Update 原則 (WSUS)' { Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate', 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -ErrorAction SilentlyContinue | Format-List }
+        Write-Diag '選用功能來源原則 (Servicing)' { Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Servicing' -ErrorAction SilentlyContinue | Format-List }
+        Write-Diag 'WinHTTP Proxy' { netsh winhttp show proxy }
+        Write-Diag 'DISM.log 最後 60 行' { Get-LogTail (Join-Path $env:windir 'Logs\DISM\dism.log') 60 }
+        Write-Diag 'CBS.log 最後 60 行' { Get-LogTail (Join-Path $env:windir 'Logs\CBS\CBS.log') 60 }
+    }
+    Write-Diag 'sshd 服務與 22 埠' {
+        Get-Service sshd, ssh-agent -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize
+        Get-NetTCPConnection -LocalPort 22 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { "22 埠由 PID $($_.OwningProcess) ($((Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName)) 監聽" }
+    }
+    Write-Diag 'OpenSSH 事件記錄 (最近 20 筆)' { Get-WinEvent -LogName 'OpenSSH/Operational' -MaxEvents 20 -ErrorAction SilentlyContinue | Format-Table TimeCreated, Id, LevelDisplayName, Message -Wrap }
+}
+
+Write-Diag '環境' {
+    $os = Get-CimInstance Win32_OperatingSystem
+    "時間       : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')"
+    "電腦/帳號  : $env:COMPUTERNAME / $env:USERDOMAIN\$env:USERNAME"
+    "Windows    : $($os.Caption) $($os.Version) (build $($os.BuildNumber)) $($os.OSArchitecture) 語系 $((Get-Culture).Name)"
+    "PowerShell : $($PSVersionTable.PSVersion) ($($PSVersionTable.PSEdition))"
+    "腳本位置   : $PSCommandPath"
+    "參數       : AllowFrom=$AllowFrom DisablePasswordLogin=$DisablePasswordLogin"
+    "已提升權限 : $(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
+    Get-Service sshd, wuauserv -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize
+    Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Format-Table InterfaceAlias, IPAddress, PrefixLength -AutoSize
+}
+
 if (Test-Path -LiteralPath $PublicKey) { $PublicKey = (Get-Content -LiteralPath $PublicKey -Raw).Trim() }
 if ($PublicKey -notmatch '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-\S+) \S+') {
     throw '公鑰格式不正確，請提供 ssh-ed25519 / ssh-rsa / ecdsa 開頭的整行內容 (.pub 檔)。'
@@ -43,6 +107,20 @@ function Stop-WithErrorRequest([string]$code, [string]$problem, [string]$need) {
     Write-Host "[errorRequest:$code]" -ForegroundColor Red
     Write-Host "  問題: $problem"
     Write-Host "  需要: $need"
+    Write-FailureDiag $code
+    Close-Log ' (含診斷資訊，可整個檔案傳給 PC1 判斷)'
+    exit 1
+}
+
+# 沒預料到的錯誤：同樣收集診斷資訊並指出記錄檔
+trap {
+    Write-Host "[errorRequest:SETUP_UNEXPECTED_ERROR]" -ForegroundColor Red
+    Write-Host "  問題: 安裝途中發生未預期的錯誤: $($_.Exception.Message) (第 $($_.InvocationInfo.ScriptLineNumber) 行)"
+    Write-Host '  需要: 請把下面的記錄檔傳給 PC1 判斷。'
+    $err = $_
+    Write-Diag '錯誤詳細' { $err | Format-List * -Force; $err.ScriptStackTrace }
+    Write-FailureDiag 'SETUP_UNEXPECTED_ERROR'
+    Close-Log ''
     exit 1
 }
 
@@ -203,3 +281,5 @@ $all | ForEach-Object {
     Write-Host "  pcx add pc2 $env:USERNAME@$_$note"
 }
 Write-Host "`n提醒：此帳號 ($env:USERNAME) 必須是這台電腦的管理員，金鑰才會生效；SSH 無法跳出 UAC，一般帳號不能提升權限。"
+Write-Diag '完成時狀態' { Get-Service sshd | Format-Table Name, Status, StartType -AutoSize; Get-NetFirewallRule -Name $ruleName | Get-NetFirewallAddressFilter | Format-List RemoteAddress }
+Close-Log ''
