@@ -32,7 +32,7 @@
 
 `pcx gui`（`WIZARD.cmd` 雙擊啟動）是同一套流程的 WinForms 視窗版，程式在 `pcx-gui.ps1`，由 `pcx.ps1` 以 dot-source 載入，所以直接沿用 `Get-Hosts`、`Get-HostTargets`、`Find-SameHost` 等函式做清單與重複主機防呆。每個步驟一樣以子行程執行 `pcx <功能>`（stdin 立即關閉，`Confirm-Yes` 一律當成「否」，所以 teardown 由視窗先要求輸入名稱再帶 `-Yes`）。子行程輸出不用 `DataReceived` 事件（那在別的執行緒，PowerShell 腳本區塊不能在那裡跑），而是 UI 執行緒上的 `Windows.Forms.Timer` 每 100 ms 輪詢 `ReadLineAsync`，視窗不會凍結；步驟完成後以 continuation 腳本區塊接續下一步。子行程設 `PCX_UTF8_OUT=1`，`pcx.ps1` 開頭據此把 `[Console]::OutputEncoding` 設成 UTF-8，避免沒有主控台視窗時字碼頁不確定造成中文亂碼。`WIZARD.cmd` 用 `start ... -WindowStyle Hidden` 啟動，載入失敗時 `pcx gui` 會跳對話框建議改用 `WIZARD-TEXT.cmd`。
 
-`pcx invite` 會把 `setup-*` / `remove-*` 原樣複製成「給 PC2 的明文資料夾」（`pcx-pc2-windows` 或 `pcx-pc2-ubuntu`，內含 `pcx.pub`、`INSTALL.cmd` / `install.sh`、`REMOVE.cmd` / `remove.sh`、`README.txt`）。`-SingleFile` 才會產生 base64 內嵌的單一檔案。
+`pcx invite` 會把 `setup-*` / `remove-*` 原樣複製成「給 PC2 的明文資料夾」（`pcx-pc2-windows` 或 `pcx-pc2-ubuntu`，內含 `pcx.pub`、`INSTALL.cmd` / `install.sh`、`REMOVE.cmd` / `remove.sh`、`README.txt`）。Windows 資料夾另含 `OpenSSH-<Win64|ARM64>-v*.msi` 與 `openssh-msi.sha256`：PC2 預設視為離線，`Get-OpenSshMsi` 在 PC1 從 GitHub releases API 取最新 Win32-OpenSSH MSI，核對 API 的 `digest` (SHA256) 與 Microsoft Authenticode 簽章，快取於 `~\.pcx\cache`；`setup-remote.ps1` 沒有 sshd 服務時先比對 SHA256 再 `msiexec /i ... ADDLOCAL=Server /qn`，停用 MSI 自帶、對所有來源開放的防火牆規則，並在狀態檔記 `installMethod=msi` 與 `msiProductCode` 供移除。`-NoBundle` 改走 Windows Update。`-SingleFile` 才會產生 base64 內嵌的單一檔案（不內附 MSI）。
 
 ## 3. 架構與資料流
 
@@ -65,7 +65,7 @@ PC1: AI CLI ──呼叫──> pcx.ps1 ──ssh/scp──> PC2: sshd ──> �
 | 指令 | 說明 |
 |---|---|
 | `install` | 複製腳本到 `~\.pcx`，建立 `pcx.cmd` |
-| `invite windows\|ubuntu` | 產生給 PC2 的資料夾；選項 `-AllowFrom`、`-DisablePassword`、`-UpgradeServer`、`-PasswordlessSudo`、`-SingleFile`、`-Out` |
+| `invite windows\|ubuntu` | 產生給 PC2 的資料夾；選項 `-AllowFrom`、`-DisablePassword`、`-UpgradeServer`、`-PasswordlessSudo`、`-SingleFile`、`-Out`、`-Arch`、`-NoBundle` |
 | `add 名稱 user@主機` | 註冊並測試；選項 `-Port`、`-Key`、`-Jump`；同一台（位址+埠+帳號+跳板機）已用別的名稱註冊時回報 `DUPLICATE_HOST`，`-Force` 才並存 |
 | `<名稱> "<指令>"` / `-File` | 遠端執行；`-RunTimeout`（預設 120）、`-Timeout`（連線，預設 60）、`-Encoding` |
 | `put` / `get` | 以 `scp -r` 傳檔 |
@@ -110,8 +110,8 @@ PC1: AI CLI ──呼叫──> pcx.ps1 ──ssh/scp──> PC2: sshd ──> �
 
 | 來源 | 代碼 |
 |---|---|
-| `pcx.ps1` | `HOST_NOT_REGISTERED` `DUPLICATE_HOST` `SSH_CLIENT_MISSING` `HOSTKEY_CHANGED` `KEY_UNREADABLE` `NETWORK_BLOCKED` `DNS_FAILED` `AUTH_REJECTED` `SSH_NOT_RUNNING` `UNREACHABLE` `CONNECT_FAILED` `SUDO_PASSWORD_REQUIRED` `ADMIN_REQUIRED` `NO_ADMIN` `RUN_TIMEOUT` `HARDEN_PRECHECK_FAILED` `HARDEN_FAILED` `HARDEN_VERIFY_FAILED` `HARDEN_NOT_EFFECTIVE` `INVALID_ALLOW_FROM` `TEARDOWN_FAILED` `UNINSTALL_PARTIAL` `MCP_NEEDS_USER` `MCP_NOT_REGISTERED` `MCP_TEST_FAILED` `MCP_SCAN_FAILED`（另有提示 `[hint:MCP_STDOUT_NOISE]`） |
-| `setup-remote.ps1` | `INVALID_ALLOW_FROM` `WINDOWS_UPDATE_DISABLED` `WINDOWS_CAPABILITY_QUERY_FAILED` `WINDOWS_CAPABILITY_QUERY_TIMEOUT` `OPENSSH_NOT_AVAILABLE` `OPENSSH_INSTALL_FAILED` `OPENSSH_INSTALL_TIMEOUT` `SSHD_START_FAILED` `SETUP_UNEXPECTED_ERROR` `NO_IP_ADDRESS` |
+| `pcx.ps1` | `OPENSSH_MSI_DOWNLOAD_FAILED` `OPENSSH_MSI_UNTRUSTED` `HOST_NOT_REGISTERED` `DUPLICATE_HOST` `SSH_CLIENT_MISSING` `HOSTKEY_CHANGED` `KEY_UNREADABLE` `NETWORK_BLOCKED` `DNS_FAILED` `AUTH_REJECTED` `SSH_NOT_RUNNING` `UNREACHABLE` `CONNECT_FAILED` `SUDO_PASSWORD_REQUIRED` `ADMIN_REQUIRED` `NO_ADMIN` `RUN_TIMEOUT` `HARDEN_PRECHECK_FAILED` `HARDEN_FAILED` `HARDEN_VERIFY_FAILED` `HARDEN_NOT_EFFECTIVE` `INVALID_ALLOW_FROM` `TEARDOWN_FAILED` `UNINSTALL_PARTIAL` `MCP_NEEDS_USER` `MCP_NOT_REGISTERED` `MCP_TEST_FAILED` `MCP_SCAN_FAILED`（另有提示 `[hint:MCP_STDOUT_NOISE]`） |
+| `setup-remote.ps1` | `INVALID_ALLOW_FROM` `WINDOWS_UPDATE_DISABLED` `WINDOWS_CAPABILITY_QUERY_FAILED` `WINDOWS_CAPABILITY_QUERY_TIMEOUT` `OPENSSH_NOT_AVAILABLE` `OPENSSH_MSI_ARCH_MISMATCH` `OPENSSH_MSI_HASH_MISMATCH` `OPENSSH_INSTALL_FAILED` `OPENSSH_INSTALL_TIMEOUT` `SSHD_START_FAILED` `SETUP_UNEXPECTED_ERROR` `NO_IP_ADDRESS` |
 | `setup-remote.sh` | `INVALID_ALLOW_FROM` `NOT_DEBIAN` `NO_SYSTEMD` `APT_FAILED` `APT_UPGRADE_FAILED` `SSHD_START_FAILED` `SUDOERS_INVALID` `NO_IP_ADDRESS` |
 | harden 遠端腳本 | `HARDEN_NO_SUDO` `HARDEN_NO_ADMIN` `HARDEN_FAILED`（Ubuntu：`sshd -t` 失敗，已還原） |
 

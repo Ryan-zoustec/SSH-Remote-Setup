@@ -137,15 +137,62 @@ function Invoke-WithTimeout([string]$label, [scriptblock]$block, [object[]]$argL
         return @{ TimedOut = $false; Output = $out }
     } finally { Remove-Job $job -Force -ErrorAction SilentlyContinue }
 }
-$wuHelp = '這一步要從 Windows Update 下載 OpenSSH Server。請確認：(1) 這台電腦能上網；(2) 服務「Windows Update」(wuauserv) 沒有被停用；(3) 沒有被公司 WSUS / 群組原則擋住 (選用功能無法從 WSUS 取得)。也可以改用「設定 > 系統 > 選用功能 > 新增功能 > OpenSSH 伺服器」手動安裝，或離線安裝 Win32-OpenSSH (github.com/PowerShell/Win32-OpenSSH 的 MSI)，裝好後再重新執行 INSTALL.cmd (會略過下載)。'
+$wuHelp = '這一步要從 Windows Update 下載 OpenSSH Server。若這台電腦不能上網，請在 PC1 用新版 pcx invite windows 重新產生資料夾 (會內附 OpenSSH 安裝檔，可離線安裝)。否則請確認：(1) 這台電腦能上網；(2) 服務「Windows Update」(wuauserv) 沒有被停用；(3) 沒有被公司 WSUS / 群組原則擋住 (選用功能無法從 WSUS 取得)。也可以改用「設定 > 系統 > 選用功能 > 新增功能 > OpenSSH 伺服器」手動安裝，或離線安裝 Win32-OpenSSH (github.com/PowerShell/Win32-OpenSSH 的 MSI)，裝好後再重新執行 INSTALL.cmd (會略過下載)。'
 
 # 1. 安裝並啟動 OpenSSH Server (先記下原本狀態)
 $svcBefore  = Get-Service sshd -ErrorAction SilentlyContinue
 $wasRunning = [bool]($svcBefore -and $svcBefore.Status -eq 'Running')
+$msiFile    = Get-ChildItem -LiteralPath $PSScriptRoot -Filter 'OpenSSH-*.msi' -ErrorAction SilentlyContinue | Select-Object -First 1
+$installMethod = $null; $msiProductCode = $null; $fwRuleByInstaller = $false
 if ($svcBefore) {
-    # 已經有 sshd 服務 (內建選用功能或 Win32-OpenSSH MSI)：不需要 Windows Update，直接沿用
-    Write-Host 'OpenSSH Server 已安裝，略過下載。'
+    # 已經有 sshd 服務 (內建選用功能或 Win32-OpenSSH MSI)：直接沿用
+    Write-Host 'OpenSSH Server 已安裝，略過安裝。'
     $installedBefore = $true
+} elseif ($msiFile) {
+    # 離線安裝：使用 PC1 (pcx invite) 內附的 Microsoft 官方 OpenSSH MSI，不需要網路
+    $msiHelp = '請在 PC1 重新執行 pcx invite windows 產生新的資料夾，整個資料夾 (含 .msi 與 openssh-msi.sha256) 原樣複製到這台電腦後再執行 INSTALL.cmd。'
+    $osArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $msiArch = if ($msiFile.Name -match 'ARM64') { 'ARM64' } elseif ($msiFile.Name -match 'Win64') { 'AMD64' } else { 'x86' }
+    if ($osArch -ne $msiArch) {
+        $hint = if ($osArch -eq 'ARM64') { 'pcx invite windows -Arch arm64' } else { 'pcx invite windows' }
+        Stop-WithErrorRequest 'OPENSSH_MSI_ARCH_MISMATCH' "內附的安裝檔 $($msiFile.Name) 是 $msiArch 版，這台電腦是 $osArch。" "請在 PC1 執行 $hint 重新產生資料夾。"
+    }
+    $sumFile = Join-Path $PSScriptRoot 'openssh-msi.sha256'
+    $want = if (Test-Path -LiteralPath $sumFile) { ((Get-Content -LiteralPath $sumFile -Raw).Trim() -split '\s+')[0] } else { '' }
+    $got = (Get-FileHash -LiteralPath $msiFile.FullName -Algorithm SHA256).Hash
+    if (-not $want -or $got -ne $want) {
+        Stop-WithErrorRequest 'OPENSSH_MSI_HASH_MISMATCH' "內附的 $($msiFile.Name) 與 openssh-msi.sha256 不符或缺少校驗檔 (檔案可能損毀或被替換)，為安全起見不安裝。" $msiHelp
+    }
+    $sig = Get-AuthenticodeSignature -LiteralPath $msiFile.FullName
+    Write-Diag 'OpenSSH 安裝檔' { "檔案: $($msiFile.FullName)"; "SHA256: $got (與 openssh-msi.sha256 相符)"; "簽章: $($sig.Status) $($sig.SignerCertificate.Subject)" }
+    $rulesBefore = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+    $logDir = if ($LogFile) { Split-Path $LogFile } else { $env:TEMP }
+    $msiLog = Join-Path $logDir ('pcx-openssh-msi-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))
+    Write-Host "離線安裝 OpenSSH Server ($($msiFile.Name)，不需要網路，約 1 分鐘) ..."
+    $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$($msiFile.FullName)`"", 'ADDLOCAL=Server', '/qn', '/norestart', '/l*v', "`"$msiLog`"") -PassThru -WindowStyle Hidden
+    if (-not $p.WaitForExit(600000)) {
+        Write-Diag 'MSI 安裝記錄最後 60 行' { Get-Content -LiteralPath $msiLog -Tail 60 -ErrorAction SilentlyContinue }
+        Stop-WithErrorRequest 'OPENSSH_INSTALL_TIMEOUT' 'OpenSSH Server 安裝程式 (msiexec) 超過 10 分鐘沒有結束。' "可能有其他安裝程式正在執行 (例如 Windows Update)。請重開機後再執行 INSTALL.cmd；MSI 安裝記錄: $msiLog"
+    }
+    if ($p.ExitCode -notin 0, 3010) {
+        Write-Diag 'MSI 安裝記錄最後 60 行' { Get-Content -LiteralPath $msiLog -Tail 60 -ErrorAction SilentlyContinue }
+        Stop-WithErrorRequest 'OPENSSH_INSTALL_FAILED' "OpenSSH Server 安裝程式 (msiexec) 失敗，結束碼 $($p.ExitCode)。" "1603 多半是權限或防毒攔截，1618 代表另有安裝程式執行中 (請稍後或重開機再試)。MSI 安裝記錄: $msiLog"
+    }
+    if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
+        Stop-WithErrorRequest 'OPENSSH_INSTALL_FAILED' 'MSI 安裝完成，但找不到 sshd 服務。' "MSI 安裝記錄: $msiLog"
+    }
+    $installedBefore = $false; $installMethod = 'msi'
+    $msiProductCode = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -like 'OpenSSH*' -and $_.PSChildName -match '^\{' } | Select-Object -First 1 -ExpandProperty PSChildName
+    # 安裝程式自己加的防火牆規則可能對所有來源開放 22 埠：停用，改由下面 pcx 的規則限制來源
+    foreach ($fr in @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $rulesBefore })) {
+        if ($fr.Name -eq $ruleName) { $fwRuleByInstaller = $true; continue }
+        if ($fr.Direction -eq 'Inbound' -and $fr.Enabled -eq 'True') {
+            Set-NetFirewallRule -Name $fr.Name -Enabled False
+            Write-Host "已停用安裝程式新增的防火牆規則: $($fr.DisplayName) (改由 pcx 規則限制來源)"
+        }
+    }
+    Write-Host 'OpenSSH Server 安裝完成。'
 } else {
     $wu = Get-Service wuauserv -ErrorAction SilentlyContinue
     if ($wu -and $wu.StartType -eq 'Disabled') {
@@ -189,7 +236,9 @@ if (-not $state) {
     $state = [pscustomobject]@{
         installedServer   = (-not $installedBefore)
         wasRunning        = $wasRunning
-        firewallExisted   = [bool]$rule
+        firewallExisted   = ([bool]$rule -and -not $fwRuleByInstaller)
+        installMethod     = $installMethod
+        msiProductCode    = $msiProductCode
         prevRemoteAddress = $prevAddr
         prevEnabled       = $prevEnabled
         prevDefaultShell  = $(if ($shellProp) { $shellProp.DefaultShell } else { $null })
@@ -268,8 +317,12 @@ if ($DisablePasswordLogin) {
 
 $state | ConvertTo-Json | Set-Content $stateFile -Encoding utf8
 
-$sshd = Join-Path $env:windir 'System32\OpenSSH\sshd.exe'
-if (Test-Path $sshd) { Write-Host "OpenSSH Server 版本: $((Get-Item $sshd).VersionInfo.ProductVersion) (由 Windows Update 維護，請定期更新 Windows)" }
+$sshd = (Get-CimInstance Win32_Service -Filter "Name='sshd'" -ErrorAction SilentlyContinue).PathName
+if ($sshd) { $sshd = $sshd.Trim('"') }
+if ($sshd -and (Test-Path -LiteralPath $sshd)) {
+    $upd = if ($sshd -like "$env:windir*") { '由 Windows Update 維護，請定期更新 Windows' } else { '離線安裝版，要更新請在 PC1 用新版 pcx invite 產生資料夾後重新安裝' }
+    Write-Host "OpenSSH Server 版本: $((Get-Item -LiteralPath $sshd).VersionInfo.ProductVersion) ($upd)"
+}
 
 $all = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notmatch '^127\.' } | Select-Object -ExpandProperty IPAddress)
 if ($all.Count -eq 0) {
