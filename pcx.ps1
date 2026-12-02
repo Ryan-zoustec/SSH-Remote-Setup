@@ -2,7 +2,7 @@
 <#
   pcx - 在 PC1 上用一個指令管理並操作遠端電腦 (Windows / Ubuntu / 雲端 VM)。
 
-  pcx gui                              Windows 視窗精靈 (雙擊 WIZARD.cmd 開啟)：按鈕操作新增 PC2、檢查在線、harden、teardown、forget
+  pcx gui                              Windows 視窗精靈 (雙擊 WIZARD.cmd 開啟)：按鈕操作新增 PC2、檢查在線、harden、teardown、forget、遠端 MCP
   pcx wizard                           Windows 文字互動精靈：一步步詢問並代為執行 (也可雙擊 WIZARD-TEXT.cmd)
   pcx guide [名稱]                     引導流程：檢查目前做到哪一步，並告訴你下一個要執行的指令 (從這裡開始)
   pcx help [主題]                      完整中文使用說明；主題: setup admin errors env daily remove security ai notes
@@ -57,7 +57,8 @@ param(
     [switch]$All,
     [switch]$IncludeOffline,
     [switch]$Yes,
-    [switch]$Force
+    [switch]$Force,
+    [switch]$Json
 )
 $ErrorActionPreference = 'Stop'
 # 視窗精靈 (pcx gui) 以子行程呼叫 pcx 並用 UTF-8 讀取輸出；沒有主控台視窗時預設字碼頁不可靠，所以由它設定這個環境變數
@@ -371,9 +372,21 @@ function Read-McpLine([string]$prompt) {
     return "$(Read-Host $prompt)".Trim()
 }
 # 顯示要登記的內容並詢問 y/N；同意才寫入 hosts.json。回傳是否已登記
+# MCP 會以哪個身分在 PC2 執行 (登記前提醒用；文字版與視窗精靈共用)
+function Get-McpRunAs($info) {
+    if ($info.os -eq 'linux') { if ($info.admin) { return '安裝時的帳號 (有免密碼 sudo，等同 root)' } else { return '安裝時的帳號' } }
+    if ($info.admin) { return '已提升的管理員' } else { return '登入的帳號' }
+}
+# 寫入登記。呼叫前必須已由使用者本人確認 (文字版：終端機輸入 y；視窗精靈：確認視窗按「是」)
+function Save-McpEntry([string]$name, [string]$code, [string]$command) {
+    $h = Get-Hosts
+    if (-not $h[$name]['mcp']) { $h[$name]['mcp'] = @{} }
+    $h[$name]['mcp'][$code] = @{ command = $command; added = (Get-Date -Format 'yyyy-MM-dd HH:mm') }
+    Save-Hosts $h
+}
 function Register-Mcp([string]$name, [string]$code, [string]$command) {
     $info = (Get-Hosts)[$name]
-    $who = if ($info.os -eq 'linux') { if ($info.admin) { '安裝時的帳號 (有免密碼 sudo，等同 root)' } else { '安裝時的帳號' } } else { if ($info.admin) { '已提升的管理員' } else { '登入的帳號' } }
+    $who = Get-McpRunAs $info
     $old = if ($info['mcp'] -and $info['mcp'].ContainsKey($code)) { $info['mcp'][$code]['command'] }
     Write-Host "電腦: $name ($($info.os))"
     Write-Host "代號: $code"
@@ -381,10 +394,7 @@ function Register-Mcp([string]$name, [string]$code, [string]$command) {
     if ($old) { Write-Host "取代: $old" -ForegroundColor Yellow }
     Write-Host "這個 MCP 會以 $who 的權限在 $name 上執行，AI 工具可以使用它提供的所有工具。" -ForegroundColor Yellow
     if ((Read-McpLine '確定登記? (y/N)') -notmatch '^[yY]') { Write-Host '已取消。'; return $false }
-    $h = Get-Hosts
-    if (-not $h[$name]['mcp']) { $h[$name]['mcp'] = @{} }
-    $h[$name]['mcp'][$code] = @{ command = $command; added = (Get-Date -Format 'yyyy-MM-dd HH:mm') }
-    Save-Hosts $h
+    Save-McpEntry $name $code $command
     Write-Host "已登記 $name/$code。下一步: pcx mcp test $name $code 確認可用，再用 pcx mcp config $name $code 取得用戶端設定。"
     return $true
 }
@@ -636,6 +646,7 @@ mcp = @'
   pcx mcp list [pc2]                           列出登記
   pcx mcp test pc2 blender                     實際啟動一次：送 initialize 與 tools/list，列出工具後結束 (預設 30 秒逾時，-RunTimeout 可調)
   pcx mcp config pc2 blender                   印出 MCP 用戶端 (Claude Code、Codex、JSON 設定檔) 要填的內容，不會改任何設定檔
+  (scan 與 config 加 -Json 改輸出 JSON，給程式/視窗精靈解析；-Json 時 scan 只列出、不登記)
   pcx mcp remove pc2 blender                   刪除登記
   pcx mcp run pc2 blender                      給 MCP 用戶端呼叫的入口，不是給人執行的
 
@@ -649,6 +660,8 @@ mcp = @'
   MCP 會在 PC2 本機連到 127.0.0.1 上的外掛埠。
 - stdout 必須只有 JSON-RPC。PC2 的 PowerShell profile 或 .bashrc 若會印文字，會弄壞連線；pcx mcp test 會偵測並提示 [hint:MCP_STDOUT_NOISE]。
 - mcp run 沒有總逾時，MCP 用戶端關閉時就結束；網路斷線約 60 秒內偵測到 (ServerAlive)。錯誤訊息一律寫到 stderr。
+- 視窗精靈 (pcx gui) 選取電腦後，下方會列出它的 MCP 登記，並有「掃描遠端 MCP」「手動登記 MCP」「測試 MCP」「複製用戶端設定」
+  「移除 MCP 登記」按鈕。登記一樣要你在確認視窗親手按「是」(預設按鈕是「否」)。
 - pcx forget / teardown / clean / uninstall 移除電腦時，該電腦的 MCP 登記一併刪除；重新 pcx add 同名電腦會保留登記。
 - 只提供 HTTP 的 MCP 目前不支援 (需要連接埠轉發，pcx 金鑰的 restrict 會擋)。
 '@
@@ -1669,44 +1682,60 @@ Write-Host '已設定關閉密碼登入，sshd 約 3 秒後重啟。'
             } catch { $notes += "無法解析 $path ($($_.Exception.Message -split "`n" | Select-Object -First 1))" }
         }
         $reg = $info['mcp']
-        "掃描 $name 上的 MCP 設定檔 (唯讀，沒有修改 $name、沒有啟動任何 MCP)："
-        $notes | ForEach-Object { "  $_" }
-        if (-not $cands.Count) { "沒有找到 MCP 設定。可用 pcx mcp add $name <代號> `"<啟動指令>`" 手動登記。"; break }
-        $usable = @{}; $i = 0
+        # 先整理成結構化的候選清單；-Json 時原樣輸出 (給視窗精靈)，否則印成文字
+        $items = @(); $usable = @{}; $i = 0
         foreach ($e in $cands) {
             $i++
             $h2 = Hide-McpSecrets $e.Args
-            $e.Masked = $h2.Masked
             $code0 = ($e.Name -replace '[^A-Za-z0-9_-]', '-').Trim('-'); if (-not $code0) { $code0 = "mcp$i" }
-            $e.Code = $code0
+            $it = [ordered]@{ index = $i; name = "$($e.Name)"; code = $code0; where = "$($e.Where)"; status = ''; display = ''; command = $null
+                              masked = $h2.Masked; envKeys = @($e.EnvKeys | ForEach-Object { "$_" }); registeredAs = @() }
+            if ($e.Url -and -not $e.Command) { $it.status = 'http'; $it.display = "$($e.Url)" }
+            elseif (-not $e.Command) { $it.status = 'nocommand' }
+            else {
+                $line = Join-McpCommand $info.os $e.Command $e.Args
+                $it.display = (Join-McpCommand $info.os $e.Command $h2.Args).Replace("'***'", '***')
+                $same = if ($reg) { @($reg.Keys | Where-Object { $reg[$_]['command'] -eq $line }) } else { @() }
+                if ($same.Count) { $it.status = 'registered'; $it.registeredAs = @($same) }
+                elseif ($h2.Masked) { $it.status = 'secret' }
+                else { $it.status = 'ok'; $it.command = $line; $usable["$i"] = $it }
+            }
+            $items += $it
+        }
+        if ($Json) {
+            # 只列出、不登記 (登記一律要使用者本人確認)
+            [ordered]@{ host = $name; os = "$($info.os)"; notes = @($notes); candidates = @($items) } | ConvertTo-Json -Depth 6
+            break
+        }
+        "掃描 $name 上的 MCP 設定檔 (唯讀，沒有修改 $name、沒有啟動任何 MCP)："
+        $notes | ForEach-Object { "  $_" }
+        if (-not $items.Count) { "沒有找到 MCP 設定。可用 pcx mcp add $name <代號> `"<啟動指令>`" 手動登記。"; break }
+        foreach ($it in $items) {
             ''
-            "[$i] $($e.Name)    來源: $($e.Where)"
-            if ($e.Url -and -not $e.Command) { "    HTTP 版 ($($e.Url))：目前不支援，略過"; continue }
-            if (-not $e.Command) { '    沒有 command，略過'; continue }
-            $e.Line = Join-McpCommand $info.os $e.Command $e.Args
-            "    指令: $((Join-McpCommand $info.os $e.Command $h2.Args).Replace("'***'", '***'))"
-            if ($h2.Masked) { '    參數含疑似機密 (已以 *** 隱藏)，不能自動登記；請自行用 pcx mcp add 輸入完整指令' }
-            if ($e.EnvKeys.Count) { "    需要環境變數: $($e.EnvKeys -join ', ') (值未顯示)；pcx 不會帶入這些變數，請先在 $name 上設定，否則可能無法啟動" }
-            $same = if ($reg) { @($reg.Keys | Where-Object { $reg[$_]['command'] -eq $e.Line }) }
-            if ($same.Count) { "    已登記為 $($same -join ', ')"; continue }
-            if (-not $h2.Masked) { $usable["$i"] = $e }
+            "[$($it.index)] $($it.name)    來源: $($it.where)"
+            if ($it.status -eq 'http') { "    HTTP 版 ($($it.display))：目前不支援，略過"; continue }
+            if ($it.status -eq 'nocommand') { '    沒有 command，略過'; continue }
+            "    指令: $($it.display)"
+            if ($it.masked) { '    參數含疑似機密 (已以 *** 隱藏)，不能自動登記；請自行用 pcx mcp add 輸入完整指令' }
+            if ($it.envKeys.Count) { "    需要環境變數: $($it.envKeys -join ', ') (值未顯示)；pcx 不會帶入這些變數，請先在 $name 上設定，否則可能無法啟動" }
+            if ($it.status -eq 'registered') { "    已登記為 $($it.registeredAs -join ', ')" }
         }
         ''
         if (-not $usable.Count) { '沒有可登記的新項目。'; break }
         if (-not (Test-McpHuman)) {
             # AI 工具裡只列出，不登記
             '要登記，請使用者在一般終端機執行 pcx mcp scan ' + $name + ' 並選擇編號，或直接執行:'
-            foreach ($k in ($usable.Keys | Sort-Object { [int]$_ })) { $e = $usable[$k]; "  pcx mcp add $name $($e.Code) `"$($e.Line -replace '"', '`"')`"" }
+            foreach ($k in ($usable.Keys | Sort-Object { [int]$_ })) { $e = $usable[$k]; "  pcx mcp add $name $($e.code) `"$($e.command -replace '"', '`"')`"" }
             break
         }
         $pick = Read-McpLine '輸入要登記的編號 (例如 1,3；直接 Enter 不登記):'
         foreach ($k in @($pick -split '[,\s]+' | Where-Object { $_ })) {
             if (-not $usable.ContainsKey($k)) { Write-Host "略過 $k (不在可登記的清單)"; continue }
             $e = $usable[$k]
-            $c = Read-McpLine "[$k] 代號 (Enter 使用 $($e.Code)):"
-            if (-not $c) { $c = $e.Code }
+            $c = Read-McpLine "[$k] 代號 (Enter 使用 $($e.code)):"
+            if (-not $c) { $c = $e.code }
             if ($c -notmatch '^[A-Za-z0-9_-]+$') { Write-Host "代號只能用英數字、- 、_，略過 $k"; continue }
-            [void](Register-Mcp $name $c $e.Line)
+            [void](Register-Mcp $name $c $e.command)
         }
         break
     }
@@ -1728,18 +1757,20 @@ Write-Host '已設定關閉密碼登入，sshd 約 3 秒後重啟。'
         $srv = "$name-$code"
         $argv = @('-NoProfile', '-File', $self, 'mcp', 'run', $name, $code)
         # 直接呼叫 pwsh，不經 pcx.cmd：cmd 會改寫 % ^ & 等字元
+        $cfgClaude = "claude mcp add $srv -- pwsh -NoProfile -File `"$self`" mcp run $name $code"
+        $cfgJson = @{ mcpServers = @{ $srv = [ordered]@{ command = 'pwsh'; args = $argv } } } | ConvertTo-Json -Depth 5
+        $cfgCodex = @("[mcp_servers.$srv]", 'command = "pwsh"', ('args = [' + (($argv | ForEach-Object { "'$_'" }) -join ', ') + ']')) -join "`n"
+        if ($Json) { [ordered]@{ server = $srv; claudeCode = $cfgClaude; codex = $cfgCodex; json = $cfgJson } | ConvertTo-Json -Depth 3; break }
         "MCP 用戶端設定 (pcx 不會自動修改任何設定檔)："
         ''
         'Claude Code:'
-        "  claude mcp add $srv -- pwsh -NoProfile -File `"$self`" mcp run $name $code"
+        "  $cfgClaude"
         ''
         'JSON 設定檔 (mcpServers；Claude Desktop、Cursor 等):'
-        @{ mcpServers = @{ $srv = [ordered]@{ command = 'pwsh'; args = $argv } } } | ConvertTo-Json -Depth 5
+        $cfgJson
         ''
         'Codex (~/.codex/config.toml):'
-        "[mcp_servers.$srv]"
-        'command = "pwsh"'
-        'args = [' + (($argv | ForEach-Object { "'$_'" }) -join ', ') + ']'
+        $cfgCodex
         break
     }
 
