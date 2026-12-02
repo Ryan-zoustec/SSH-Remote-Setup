@@ -27,6 +27,18 @@ $script:GuiJob = $null       # 執行中的子行程
 $script:GuiStatus = @{}      # 名稱 -> 最近一次 pcx status 的結果文字
 $script:GuiUI = @{}          # 主視窗的控制項
 $GuiTitle = 'pcx 精靈 - 讓這台電腦 (PC1) 操作另一台 PC2'   # 防多開時以這個標題找既有視窗
+# pcx status 的 [diag:代碼] → 清單「在線狀態」欄的簡短說明
+$GuiDiagShort = @{
+    PORT_CLOSED     = 'sshd 沒在執行 (到 PC2 執行 REPAIR.cmd)'
+    PORT_FILTERED   = '22 埠被防火牆擋 (到 PC2 執行 REPAIR.cmd)'
+    NO_RESPONSE     = '完全沒回應 (關機 / 換網路 / IP 變了)'
+    IP_CHANGED      = 'IP 可能變了 (見下方輸出)'
+    KEY_REJECTED    = '金鑰被拒 (PC2 重新執行 INSTALL.cmd)'
+    HOSTKEY_CHANGED = '主機金鑰變了'
+    SSH_HANDSHAKE   = 'SSH 交握失敗 (REPAIR.cmd)'
+    NO_TARGET       = '連線設定不見了 (重新註冊)'
+    DNS             = '名稱解析不到'
+}
 
 # ---------------------------------------------------------------------------
 # 小工具
@@ -181,7 +193,7 @@ function Update-GuiButtons {
     $script:GuiUI.BtnNew.Enabled    = -not $busy
     $script:GuiUI.BtnStatus.Enabled = -not $busy -and $has
     $script:GuiUI.BtnGuide.Enabled  = -not $busy
-    foreach ($b in 'BtnTest', 'BtnHarden', 'BtnTeardown', 'BtnForget', 'BtnMcpScan', 'BtnMcpAdd') { $script:GuiUI[$b].Enabled = -not $busy -and $sel }
+    foreach ($b in 'BtnTest', 'BtnDoctor', 'BtnHarden', 'BtnTeardown', 'BtnForget', 'BtnMcpScan', 'BtnMcpAdd') { $script:GuiUI[$b].Enabled = -not $busy -and $sel }
     $mcp = $sel -and [bool](Get-GuiSelectedMcp)
     foreach ($b in 'BtnMcpTest', 'BtnMcpConfig', 'BtnMcpRemove') { $script:GuiUI[$b].Enabled = -not $busy -and $mcp }
     $script:GuiUI.BtnStop.Enabled   = $busy
@@ -198,10 +210,16 @@ function Set-GuiBusy([bool]$busy, [string]$text = '') {
 function Invoke-GuiStatus {
     Start-GuiStep @('status') {
         param($code, $text)
+        $cur = $null
         foreach ($line in ($text -split "`r?`n")) {
             if ($line -match '^(\S+)\s+\S*\s+(\d+) ms  (.+)$') { $script:GuiStatus[$Matches[1]] = $Matches[3].Trim() }
+            elseif ($line -match '^  (\S+):$') { $cur = $Matches[1] }
+            elseif ($cur -and $line -match '^\s+\[diag:(\w+)\]' -and $GuiDiagShort[$Matches[1]] -and $script:GuiStatus[$cur] -notmatch '→') {
+                $script:GuiStatus[$cur] = "$($script:GuiStatus[$cur]) → $($GuiDiagShort[$Matches[1]])"
+            }
         }
         Update-GuiHostList
+        if ($text -match '\[diag:') { Add-GuiLog '(連不上的電腦已在上方列出診斷；選取後按「診斷連線問題 (doctor)」可看更多)' }
         if ($code -ne 0 -and $text -match '\[errorRequest:') { [void](Show-GuiStepFailure $code $text) }
     }
 }
@@ -233,8 +251,29 @@ function Invoke-GuiTeardown {
 }
 function Invoke-GuiForget {
     $n = Get-GuiSelected; if (-not $n) { return }
-    if (-not (Ask-GuiYesNo "只刪除 PC1 上 $n 的註冊紀錄?`n`n不會連到 PC2，PC2 的設定 (金鑰、防火牆、SSH) 不會改變。")) { return }
-    Start-GuiStep @('forget', $n) { param($code, $text) [void](Show-GuiStepFailure $code $text) }
+    $info = (Get-Hosts)[$n]
+    $mcp = if ($info -and $info['mcp'] -and $info['mcp'].Count) { "`n`n$n 的 MCP 登記 ($(@($info['mcp'].Keys | Sort-Object) -join ', ')) 也會一併刪除，之後要由你本人重新登記。" } else { '' }
+    # 預設按鈕是「否」：誤按 Enter 不會刪掉註冊
+    if (-not (Ask-GuiYesNo "只刪除 PC1 上 $n 的註冊紀錄?`n`n不會連到 PC2，PC2 的設定 (金鑰、防火牆、SSH) 不會改變。$mcp`n`n刪除後視窗下方會列出一行復原指令。" $false 'Warning')) { return }
+    Start-GuiStep @('forget', $n, '-Yes') { param($code, $text) [void](Show-GuiStepFailure $code $text) }
+}
+# 診斷選取的電腦 (pcx doctor，唯讀)；有可自動修復的項目時詢問是否執行 pcx repair
+function Invoke-GuiDoctor {
+    $n = Get-GuiSelected; if (-not $n) { return }
+    Start-GuiStep @('doctor', $n) {
+        param($code, $text, $ctx)
+        if ($text -match '可自動修復 (\d+) 項') {
+            if (Ask-GuiYesNo "$($ctx.name) 有 $($Matches[1]) 項可以自動修復 (見視窗下方的清單；不刪除任何東西，不重啟正在使用的 sshd)。`n`n現在修復?" $false) {
+                Start-GuiStep @('repair', $ctx.name, '-Yes') { param($code, $text) if (-not (Show-GuiStepFailure $code $text)) { Show-GuiMsg '修復完成，結果在視窗下方。' } }
+            }
+            return
+        }
+        if ($text -match 'REPAIR\.cmd' -and $code -ne 0) {
+            Show-GuiMsg "$($ctx.name) 連不上，無法從這台電腦修復。`n`n診斷結果在視窗下方。請到 $($ctx.name) 本機，對安裝資料夾裡的 REPAIR.cmd 按右鍵「以系統管理員身分執行」。" 'pcx - 需要你處理' 'Warning'
+            return
+        }
+        [void](Show-GuiStepFailure $code $text)
+    } @{ name = $n }
 }
 
 # ---------------------------------------------------------------------------
@@ -821,6 +860,7 @@ function New-GuiMainForm {
     & $mk 'BtnGuide'    '顯示目前進度 (pcx guide)'    { Start-GuiStep @('guide') $null }
     $left.Controls.Add((New-GuiLabel '對選取的電腦' -Bold))
     & $mk 'BtnTest'     '測試連線 (執行 hostname)'    { Invoke-GuiTest }
+    & $mk 'BtnDoctor'   '診斷連線問題 (doctor)'       { Invoke-GuiDoctor }
     & $mk 'BtnHarden'   '關閉密碼登入 (harden)'       { Invoke-GuiHarden }
     & $mk 'BtnTeardown' '移除遠端存取 (teardown)'     { Invoke-GuiTeardown }
     & $mk 'BtnForget'   '只刪本機註冊 (forget)'       { Invoke-GuiForget }
@@ -907,6 +947,19 @@ function Start-GuiStartup {
     if (-not (Get-Command ssh -ErrorAction SilentlyContinue)) {
         Show-GuiMsg "[errorRequest:SSH_CLIENT_MISSING]`n這台電腦找不到 ssh 指令 (OpenSSH 客戶端)。`n`n請安裝 OpenSSH 客戶端: 設定 > 應用程式 > 選用功能 > 新增功能 > OpenSSH 用戶端；安裝後再開啟精靈。" 'pcx - 需要你處理' 'Warning'
         $script:GuiUI.Form.Close(); return
+    }
+    # 已安裝的 pcx 與專案資料夾不一致：直接打 pcx (AI 工具、MCP 用戶端) 會用到舊版
+    $drift = $null; try { $drift = Get-VersionDrift } catch { }
+    if ($drift) {
+        Add-GuiLog "[hint:VERSION_MISMATCH] 已安裝的 pcx ($($drift.Installed)) 和專案資料夾 ($($drift.Source)) 不一致: $($drift.Files -join ', ')"
+        if ($drift.SrcNewer) {
+            if (Ask-GuiYesNo "已安裝的 pcx ($($drift.Installed)) 比專案資料夾舊，不一致的檔案:`n  $($drift.Files -join ', ')`n`n直接打 pcx、AI 工具與 MCP 用戶端都會用到舊版；用它產生的安裝資料夾也會混入舊腳本。`n`n現在用專案資料夾 ($($drift.Source)) 更新已安裝的 pcx?" $true 'Warning') {
+                Start-GuiStep @('install') { param($code, $text) [void](Show-GuiStepFailure $code $text) }
+                return
+            }
+        } else {
+            Add-GuiLog '  已安裝的副本比專案資料夾新：專案資料夾可能還沒 git pull，或切在別的分支。'
+        }
     }
     $shimOk = (Test-Path (Join-Path $env:APPDATA 'npm\pcx.cmd')) -or (Test-Path (Join-Path $PcxDir 'pcx.cmd'))
     if (-not ($shimOk -and (Test-Path (Join-Path $PcxDir 'pcx.ps1')))) {

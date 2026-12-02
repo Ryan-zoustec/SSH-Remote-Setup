@@ -158,7 +158,7 @@ try {
     $r = Invoke-Pcx @('mcp', 'remove', 'tst-l', 'fake')
     Check 'remove: 已刪除的代號提出 MCP_NOT_REGISTERED' ($r.Code -eq 1 -and $r.Out -match 'MCP_NOT_REGISTERED') $r
 
-    $r = Invoke-Pcx @('forget', 'tst-l')
+    $r = Invoke-Pcx @('forget', 'tst-l', '-Yes')
     Check 'forget: 電腦與其 MCP 登記一起刪除' ($r.Code -eq 0 -and -not (Get-Reg).ContainsKey('tst-l')) $r
 
     $r = Invoke-Pcx @('mcp', 'bogus')

@@ -344,6 +344,8 @@ if ($DisablePasswordLogin) {
     Restart-Service sshd
 }
 
+# 記下安裝時的來源限制：REPAIR.cmd / pcx doctor 用它判斷防火牆規則的來源是否被改過
+$state | Add-Member -Force -NotePropertyName allowFrom -NotePropertyValue $addr
 $state | ConvertTo-Json | Set-Content $stateFile -Encoding utf8
 
 $sshd = (Get-CimInstance Win32_Service -Filter "Name='sshd'" -ErrorAction SilentlyContinue).PathName

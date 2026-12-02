@@ -114,12 +114,12 @@ pcx pc2 -File .\script.ps1        # 多行腳本（遠端是 linux 則用 .sh）
 pcx put pc2 <本機路徑> <遠端路徑>    # 上傳（Windows 遠端路徑用 C:/temp/x 形式）
 pcx get pc2 <遠端路徑> <本機路徑>    # 下載
 pcx list                           # 已註冊的電腦、連線目標、作業系統與 admin/sudo 狀態（同一台有多個名稱會標出）
-pcx forget <名稱>                  # 只刪 PC1 本機的註冊紀錄，不連到 PC2（要刪多出來的名稱時用這個，不要用 teardown）
-pcx status [名稱]                  # 檢測是否存活：在線 / 金鑰被拒 / SSH 未開 / 離線
+pcx forget <名稱> -Yes             # 只刪 PC1 本機的註冊紀錄，不連到 PC2（要刪多出來的名稱時用這個；先取得使用者同意才加 -Yes）
+pcx status [名稱]                  # 檢測是否存活；連不上的會印出 [diag:...] 診斷（22 埠被擋、sshd 沒跑、IP 變了…）
 pcx clean                          # 清理遠端存取已不存在的註冊（離線的預設保留；加 -IncludeOffline 需先問使用者）
 ```
 
-- 開始工作前先 `pcx status <名稱>` 確認目標在線；不在線就回報使用者，不要反覆重試。
+- 開始工作前先 `pcx status <名稱>` 確認目標在線；不在線就把 `[diag:...]` 的結論與建議原樣回報使用者，不要反覆重試。
 
 - 先唯讀診斷（查狀態、讀記錄），再提出修復建議，**經使用者同意後**才修改。
 - 修改前先備份要改的檔案或記下原值；修改後立刻驗證結果並回報。
@@ -142,7 +142,7 @@ pcx clean                          # 清理遠端存取已不存在的註冊（�
 |---|---|---|
 | `Permission denied (publickey)` | PC2 還沒執行安裝，或用了別台 PC1 產生的資料夾 | 請使用者確認 PC2 已執行**這台 PC1 產生**的安裝檔；必要時重新 `pcx invite` |
 | `Connection timed out` / `No route to host` | 不同網段、防火牆、IP 錯誤、PC2 沒開機 | 確認 IP 與網路；若是 VPN/雲端，確認 `-AllowFrom` 包含 PC1 的來源 |
-| `Connection refused` | PC2 的 sshd 沒在執行 | 請使用者在 PC2 重新執行安裝檔 |
+| `Connection refused`（`[diag:PORT_CLOSED]`） | PC2 的 sshd 沒在執行，或服務登記不見了 | 請使用者在 PC2 執行 `REPAIR.cmd` 選 1 |
 | `Host key verification failed` | PC2 重灌或換機，主機金鑰變了 | 向使用者確認是預期的變更後，才可 `ssh-keygen -R <IP>` 再重連 |
 | `找不到 'pc2'` | 尚未 `pcx add` | 回步驟 E |
 | 指令逾時 (`RUN_TIMEOUT`，結束碼 124) | 遠端指令在等輸入，或工作太久 | 改寫成非互動式，或經使用者同意後用 `-RunTimeout` 調高 |

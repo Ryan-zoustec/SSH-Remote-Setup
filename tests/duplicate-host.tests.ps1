@@ -74,15 +74,15 @@ try {
     Check 'teardown: 有其他名稱指向同一台時警告，未確認就取消 (不連線)' ($r.Code -eq 0 -and $r.Out -match 'tst-b' -and $r.Out -match '也會失效' -and $r.Out -match '已取消') $r
     Check 'teardown: 取消後註冊不變' ((Get-Registered).Count -eq 3) $r
 
-    $r = Invoke-Pcx @('forget', 'tst-b')
+    $r = Invoke-Pcx @('forget', 'tst-b', '-Yes')
     Check 'forget: 只刪本機紀錄並提示仍可用 tst-a' ($r.Code -eq 0 -and $r.Out -match '仍可用 tst-a') $r
     Check 'forget: hosts.json 與 ssh 設定都移除' (-not ((Get-Registered) -contains 'tst-b') -and -not ((Get-Content (Join-Path $tmp '.ssh/config') -Raw) -match 'pcx tst-b')) $r
     Check 'forget: 其他名稱的設定保留' (((Get-Registered) -contains 'tst-a') -and ((Get-Content (Join-Path $tmp '.ssh/config') -Raw) -match 'pcx tst-a')) $r
 
-    $r = Invoke-Pcx @('forget', 'tst-vm')
+    $r = Invoke-Pcx @('forget', 'tst-vm', '-Yes')
     Check 'forget: 最後一個名稱時提醒 PC2 遠端存取仍保留' ($r.Code -eq 0 -and $r.Out -match 'REMOVE\.cmd') $r
 
-    $r = Invoke-Pcx @('remove', 'tst-a')
+    $r = Invoke-Pcx @('remove', 'tst-a', '-Yes')
     Check 'remove: 舊名稱仍可用' ($r.Code -eq 0 -and -not ((Get-Registered) -contains 'tst-a')) $r
 
     $r = Invoke-Pcx @('forget', 'nobody')
