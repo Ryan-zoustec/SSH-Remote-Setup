@@ -20,7 +20,7 @@
   pcx status <名稱> -Scan              另外掃描同網段，找 IP 變動後的同一台電腦 (比對 MAC / 電腦名稱)
   pcx doctor <名稱>                    完整診斷：網路 + (連得上時) PC2 的 sshd 服務、防火牆規則、封鎖規則、金鑰 (唯讀)
   pcx repair <名稱>                    修復 PC2 上可安全修復的項目 (開機自動啟動、防火牆規則等，先列出並確認)；連不上時請到 PC2 執行 REPAIR.cmd
-  pcx version                          已安裝的 pcx 與專案資料夾是否一致 (git pull 後忘了 pcx install 會提示)
+  pcx version                          版號 (git 提交編號) 與已安裝的 pcx 是否和專案資料夾一致 (git pull 後忘了 pcx install 會提示)
   pcx clean                            一鍵清理：取消註冊「遠端存取已不存在」的電腦 (離線的預設保留，加 -IncludeOffline 才一併清)
   pcx teardown <名稱>                  一鍵移除 PC2 上的遠端存取 (金鑰、防火牆、SSH 設定都還原)，並取消註冊
   pcx uninstall -All -Yes              一鍵全部移除：所有 PC2 的遠端存取 + PC1 上的 pcx 與金鑰
@@ -672,7 +672,38 @@ function Get-PcxGitInfo([string]$dir) {
     $branch = (git -C $dir rev-parse --abbrev-ref HEAD 2>$null)
     $behind = (git -C $dir rev-list --count 'HEAD..origin/main' 2>$null)
     $commit = (git -C $dir rev-parse --short HEAD 2>$null)
-    [pscustomobject]@{ Branch = "$branch".Trim(); Behind = $(if ("$behind" -match '^\d+$') { [int]$behind } else { $null }); Commit = "$commit".Trim() }
+    $tags = @(git -C $dir tag --points-at HEAD 2>$null | Where-Object { $_ })
+    $dirty = [bool](git -C $dir status --porcelain --untracked-files=no 2>$null)
+    [pscustomobject]@{ Branch = "$branch".Trim(); Behind = $(if ("$behind" -match '^\d+$') { [int]$behind } else { $null }); Commit = "$commit".Trim()
+        Tag = $(if ($tags.Count) { $tags -join ', ' } else { $null }); Dirty = $dirty }
+}
+
+# 版號 (git 提交編號短碼 + tag)：pcx install 會寫入 ~\.pcx\version.json，因為安裝的副本沒有 .git。
+# 讀取順序：執行中 pcx.ps1 所在資料夾是 git 專案就直接問 git → 旁邊的 version.json → 舊版安裝留下的 source.json → 「未知」
+$PcxVersionFile = 'version.json'
+function Get-PcxVersion([string]$dir = $PSScriptRoot) {
+    $v = [ordered]@{ Commit = $null; Tag = $null; Dirty = $false; Branch = $null; From = 'unknown' }
+    $vf = Join-Path $dir $PcxVersionFile
+    if ($g = Get-PcxGitInfo $dir) {
+        $v.Commit = $g.Commit; $v.Tag = $g.Tag; $v.Dirty = $g.Dirty; $v.Branch = $g.Branch; $v.From = 'git'
+    } elseif (Test-Path -LiteralPath $vf) {
+        try {
+            $j = Get-Content -LiteralPath $vf -Raw | ConvertFrom-Json
+            $v.Commit = $j.commit; $v.Tag = $j.tag; $v.Dirty = [bool]$j.dirty; $v.Branch = $j.branch; $v.From = 'file'
+        } catch { }
+    } elseif (Test-Path -LiteralPath (Join-Path $dir 'source.json')) {
+        try { $j = Get-Content -LiteralPath (Join-Path $dir 'source.json') -Raw | ConvertFrom-Json; $v.Commit = $j.commit; $v.Branch = $j.branch; $v.From = 'source' } catch { }
+    }
+    if (-not $v.Commit) { $v.Commit = $null; $v.From = 'unknown' }
+    [pscustomobject]$v
+}
+# 例: 03ce194 / 03ce194 (v1.2) / 03ce194 (含未提交的修改) / 未知
+function Format-PcxVersion($v = (Get-PcxVersion)) {
+    if (-not $v -or -not $v.Commit) { return '未知' }
+    $extra = @()
+    if ($v.Tag) { $extra += $v.Tag }
+    if ($v.Dirty) { $extra += '含未提交的修改' }
+    if ($extra.Count) { "$($v.Commit) ($($extra -join ', '))" } else { "$($v.Commit)" }
 }
 function Write-VersionHint([switch]$ForInvite, [switch]$Brief) {
     $d = $null
@@ -1051,7 +1082,7 @@ daily = @'
   pcx status <名稱> -Scan                 另外掃描同網段，找 IP 變動後的同一台 (比對註冊時記下的 MAC / 電腦名稱)
   pcx doctor <名稱>                       完整診斷 (唯讀)：網路 + PC2 的 sshd 服務、防火牆規則、封鎖規則、金鑰
   pcx repair <名稱>                       連得上時修復可安全修復的項目 (先列出並確認)；連不上時到 PC2 執行 REPAIR.cmd
-  pcx version                             已安裝的 pcx 與專案資料夾是否一致
+  pcx version                             版號 (git 提交編號) 與已安裝的 pcx 是否和專案資料夾一致
   pcx clean                               清理「遠端存取已不存在」的註冊；離線的預設保留，確定不用再加 -IncludeOffline
   pcx forget <名稱>                       只刪 PC1 本機的註冊紀錄，不連到 PC2 (先列出並確認，-Yes 略過；刪除後印出一行復原指令)
   pcx agents                              在目前資料夾的 AGENTS.md 寫入給 AI 的用法
@@ -1161,6 +1192,7 @@ function Show-Guide([string]$topic) {
         return
     }
     'pcx - 讓 PC1 (含 AI CLI) 透過 SSH 操作遠端電腦 PC2 (Windows / Ubuntu / 雲端 VM)'
+    "版本: $(Format-PcxVersion)   (pcx version 看詳情)"
     ''
     '== 指令速查 =='
     Show-Usage
@@ -1545,7 +1577,11 @@ switch ($Cmd) {
         $gi = Get-PcxGitInfo $src
         [ordered]@{ path = $src; installed = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); branch = $(if ($gi) { $gi.Branch }); commit = $(if ($gi) { $gi.Commit }) } |
             ConvertTo-Json | Set-Content (Join-Path $PcxDir 'source.json') -Encoding utf8NoBOM
-        Write-Host "已從 $src 複製最新版到 $PcxDir$(if ($gi) { " (分支 $($gi.Branch)，提交 $($gi.Commit))" })"
+        # 版本檔：安裝的副本沒有 .git，pcx help / version / 視窗精靈從這裡讀版號；來源不是 git 資料夾時寫入空值 (顯示「未知」)
+        [ordered]@{ commit = $(if ($gi -and $gi.Commit) { $gi.Commit }); tag = $(if ($gi) { $gi.Tag }); dirty = $(if ($gi) { $gi.Dirty } else { $false })
+            branch = $(if ($gi) { $gi.Branch }); installed = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') } |
+            ConvertTo-Json | Set-Content (Join-Path $PcxDir $PcxVersionFile) -Encoding utf8NoBOM
+        Write-Host "已從 $src 複製最新版到 $PcxDir (版本 $(Format-PcxVersion (Get-PcxVersion $PcxDir))$(if ($gi) { "，分支 $($gi.Branch)" }))"
         if ($gi -and $gi.Branch -ne 'main') { Write-Warning "專案資料夾目前在分支 $($gi.Branch)，不是 main；安裝的是這個分支的版本。" }
         if ($gi -and $gi.Behind) { Write-Warning "專案資料夾比本機記錄的 origin/main 落後 $($gi.Behind) 個提交；要最新版請先 git pull 再 pcx install。" }
     }
@@ -2181,8 +2217,9 @@ Write-Host '已設定關閉密碼登入，sshd 約 3 秒後重啟。'
 
 'version' {
     $inst = Join-Path $PcxDir 'pcx.ps1'
+    "版本        : $(Format-PcxVersion)"
     "執行中的 pcx: $(Join-Path $PSScriptRoot 'pcx.ps1')"
-    "已安裝的副本: $(if (Test-Path $inst) { "$inst  (更新於 $((Get-Item $inst).LastWriteTime.ToString('yyyy-MM-dd HH:mm')))" } else { '(尚未安裝，執行 pcx install)' })"
+    "已安裝的副本: $(if (Test-Path $inst) { "$inst  (版本 $(Format-PcxVersion (Get-PcxVersion $PcxDir))，更新於 $((Get-Item $inst).LastWriteTime.ToString('yyyy-MM-dd HH:mm')))" } else { '(尚未安裝，執行 pcx install)' })"
     $src = Get-PcxSourceDir
     "專案資料夾  : $(if ($src) { $src } else { '(找不到；在專案資料夾執行 pcx version，或重新 pcx install 讓它記住來源)' })"
     $g = Get-PcxGitInfo $src

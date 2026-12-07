@@ -141,7 +141,7 @@ pcx status                            # 平行檢測所有已註冊電腦是否�
 pcx clean                             # 清理「遠端存取已不存在」的註冊；離線的預設保留，確定不用再加 -IncludeOffline
 pcx forget pc2                        # 只刪 PC1 本機的註冊紀錄，不連到 PC2（會先列出並確認；舊名 pcx remove 仍可用）
 pcx doctor pc2                        # 完整診斷（唯讀）：網路 + PC2 的 sshd 服務、防火牆規則、封鎖規則、金鑰
-pcx version                           # 已安裝的 pcx 與專案資料夾是否一致
+pcx version                           # 版號 (git 提交編號) 與已安裝的 pcx 是否和專案資料夾一致
 ```
 
 - 遠端指令預設最多執行 120 秒（`-RunTimeout` 可調），連線逾時 60 秒（`-Timeout`）。
@@ -188,6 +188,8 @@ pcx version                           # 已安裝的 pcx 與專案資料夾是�
 ### 已安裝的 pcx 與專案資料夾不一致
 
 直接打 `pcx`（包含 AI 工具與 MCP 用戶端）用的是 `~\.pcx` 裡的已安裝副本。`git pull` 之後沒有再 `pcx install`，就會跑到舊版；用舊副本 `pcx invite` 產生的安裝資料夾也會混入舊腳本。`pcx version`、`pcx status`、`pcx guide` 與視窗精靈會比對兩邊的檔案，不一致時提示 `[hint:VERSION_MISMATCH]`（視窗精靈會直接問你要不要更新）。`pcx install` 會記下專案資料夾的位置，之後在任何資料夾都能比對。
+
+版號就是 git 提交編號短碼（例如 `03ce194`，有 tag 時一併顯示）：`pcx help` 第二行、`pcx version` 與視窗精靈的標題列都看得到。已安裝的副本沒有 `.git`，所以 `pcx install` 會把提交編號寫進 `~\.pcx\version.json`；找不到時顯示「未知」。
 ## 使用 PC2 上的 MCP
 
 `pcx mcp` 讓 PC1 的 AI 工具（Claude Code、Codex 等 MCP 用戶端）使用**裝在 PC2 上的 stdio 版 MCP**：pcx 經 SSH 在 PC2 啟動它，把 stdin/stdout 原樣接回 PC1。不開任何連接埠，也不改 PC2 的設定。
