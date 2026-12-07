@@ -89,7 +89,7 @@ pcx 與安裝腳本遇到自己解決不了的問題時，會印出固定格式�
 
 | 來源 | 代碼 |
 |---|---|
-| PC1 連線 | `SSH_CLIENT_MISSING`、`HOST_NOT_REGISTERED`、`DUPLICATE_HOST`、`AUTH_REJECTED`、`UNREACHABLE`、`SSH_NOT_RUNNING`、`DNS_FAILED`、`HOSTKEY_CHANGED`、`KEY_UNREADABLE`、`NETWORK_BLOCKED`、`CONNECT_FAILED` |
+| PC1 連線 | `SSH_CLIENT_MISSING`、`HOST_NOT_REGISTERED`、`DUPLICATE_HOST`、`AUTH_REJECTED`、`UNREACHABLE`、`SSH_NOT_RUNNING`、`DNS_FAILED`、`HOSTKEY_CHANGED`、`HOSTKEY_MISMATCH`、`HOSTKEY_SCAN_FAILED`、`KEY_UNREADABLE`、`NETWORK_BLOCKED`、`CONNECT_FAILED` |
 | 權限與執行 | `NO_ADMIN`、`ADMIN_REQUIRED`、`SUDO_PASSWORD_REQUIRED`、`RUN_TIMEOUT` |
 | 遠端 MCP | `MCP_NEEDS_USER`、`MCP_NOT_REGISTERED`、`MCP_TEST_FAILED`、`MCP_SCAN_FAILED` |
 | harden / 移除 | `HARDEN_PRECHECK_FAILED`、`HARDEN_NO_ADMIN`、`HARDEN_NO_SUDO`、`HARDEN_FAILED`、`HARDEN_VERIFY_FAILED`、`HARDEN_NOT_EFFECTIVE`、`TEARDOWN_FAILED`、`UNINSTALL_PARTIAL` |
@@ -107,11 +107,27 @@ pcx 與安裝腳本遇到自己解決不了的問題時，會印出固定格式�
 | 網線直連 | 兩邊手動設同網段固定 IP（例如 192.168.50.1 / .2），其餘相同 |
 | VPN（Tailscale 等） | `pcx invite windows -AllowFrom 100.64.0.0/10`，`pcx add` 用 VPN 的 IP 或名稱 |
 | 指定來源網段 | `pcx invite ubuntu -AllowFrom 192.168.1.0/24` |
-| 雲端 VM | 通常已有 SSH 與金鑰：`pcx add vm1 ubuntu@公網IP -Key C:\keys\vm.pem`，不需要 invite |
-| 經跳板機 | `pcx add pc2 admin@內網IP -Jump user@跳板機` |
+| 雲端 VM | 通常已有 SSH 與金鑰：`pcx add vm1 ubuntu@公網IP或網域 -Key C:\keys\vm.pem -HostKey SHA256:...`，不需要 invite |
+| 經跳板機 | `pcx add pc2 admin@內網IP -Jump user@跳板機`；跳板機也要用金鑰時，先 `pcx add bastion user@跳板機 -Key ...`，再 `-Jump bastion` |
 | 非 22 埠 | `pcx add` 加 `-Port 2222` |
 
-雲端不要把 22 埠對全網際網路開放：安全群組只允許你的固定 IP，或改走 VPN。
+### 雲端主機（VPS、AWS、GCP、Azure 等有公網 IP 的 linux）
+
+雲端主機通常已經有 SSH 與建立時下載的私鑰，直接 `pcx add` 就能用，之後跟區網的 Ubuntu 一樣用 bash 語法與 `sudo -n`。
+
+```powershell
+pcx add vm1 ubuntu@203.0.113.10 -Key C:\keys\vm.pem -HostKey SHA256:xxxxxxxx   # 指紋從雲端主控台或主機的開機記錄取得
+pcx vm1 "uname -a"
+pcx harden vm1                                                                  # 確認金鑰可用後關閉密碼登入
+```
+
+- **主機金鑰驗證**：加 `-HostKey` 時，pcx 先讀取主機金鑰並比對指紋，相符才註冊並寫入 `known_hosts`（之後嚴格比對）；不符會提出 `HOSTKEY_MISMATCH`，什麼都不寫。沒加時第一次連線會自動信任，公網主機會印出 `[hint:HOSTKEY_TOFU]` 與指紋，請自己和主控台比對。`-HostKey` 目前不能和 `-Jump` 一起用。
+- **限制來源**：安全群組只允許 PC1 的公網 IP；不要把 SSH 埠對全網際網路開放。家用 IP 常變時改走 VPN。
+- **只用金鑰**：`pcx harden` 會關閉密碼登入，支援 Debian/Ubuntu（`ssh` 服務）與 Amazon Linux、RHEL、Fedora（`sshd` 服務）。舊版發行版的 `sshd_config` 沒有載入 `sshd_config.d` 時會停下並說明，不會寫入無效設定。
+- **權限**：映像檔的預設帳號（ubuntu、ec2-user 等）多半有免密碼 sudo，等同把 root 交給 AI；pcx 註冊時會提醒。只需要一般操作時，建議另建權限較低的帳號給 pcx 用。
+- **私鑰**：`.pem` 放在只有你能讀的位置；Windows 上其他帳號也能讀時，ssh 會拒用並回報 `KEY_UNREADABLE`。
+- **連不上時**：`pcx status` 對公網位址會提示 `[diag:CLOUD_HINT]`（安全群組、主機是否停止或重建、fail2ban）；linux 主機不會叫你執行 REPAIR.cmd，而是提示 `systemctl status ssh/sshd` 與雲端主控台的序列主控台。`-Scan` 不會掃描公網網段（那是別人的主機）。
+- 雲端主機不需要 `invite`。若仍要用 `pcx invite ubuntu`，記得加 `-AllowFrom <PC1 公網IP>`，否則 pcx 金鑰只接受私有網段來源。
 
 ## 日常操作
 

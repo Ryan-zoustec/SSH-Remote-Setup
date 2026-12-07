@@ -30,7 +30,8 @@
   pcx mcp list|remove|test|config ...  查看/刪除登記、測試握手並列出工具、印出 MCP 用戶端設定
   pcx mcp run <名稱> <代號>            給 MCP 用戶端呼叫：經 SSH 啟動已登記的 MCP，原樣轉接 stdin/stdout
 
-  add 的選項:    -Port 22  -Key <已有的私鑰，例如雲端 VM 的 .pem>  -Jump <user@跳板機>  -Force (同一台已用別的名稱註冊時仍要新增)
+  add 的選項:    -Port 22  -Key <已有的私鑰，例如雲端 VM 的 .pem>  -Jump <user@跳板機 或 已註冊的名稱>  -Force (同一台已用別的名稱註冊時仍要新增)
+                 -HostKey SHA256:... (先比對主機金鑰指紋再連線；公網/雲端主機建議使用，指紋從雲端主控台取得)
   invite 的選項: -AllowFrom <LocalSubnet | 192.168.1.0/24 | 100.64.0.0/10 | Any>  -DisablePassword (安裝時就關閉密碼登入，建議改用 pcx harden)
                  -UpgradeServer (Ubuntu：順便升級 openssh-server)  -PasswordlessSudo (Ubuntu：授權免密碼 sudo，等同 root，請謹慎)  -Out <名稱>
                  Windows 預設內附 OpenSSH Server 安裝檔讓 PC2 離線安裝 (PC1 會從 GitHub 下載)；-Arch arm64 (ARM 版 PC2)  -NoBundle (PC2 能上網時不內附)  -SkipInstall (PC2 已裝好 OpenSSH，只設定金鑰與防火牆)
@@ -45,9 +46,10 @@ param(
     [Parameter(Position = 2)][string]$B,
     [Parameter(Position = 3)][string]$C,
     [Parameter(Position = 4)][string]$D,
-    [int]$Port = 22,
+    [ValidateRange(1, 65535)][int]$Port = 22,
     [string]$Key,
     [string]$Jump,
+    [string]$HostKey,
     [string]$AllowFrom = 'LocalSubnet',
     [switch]$DisablePassword,
     [switch]$UpgradeServer,
@@ -103,7 +105,7 @@ function Write-SshErrorRequest([string]$text, [string]$name) {
     } elseif ($text -match 'Could not resolve hostname') {
         Write-ErrorRequest 'DNS_FAILED' "解析不到 $h 的主機名稱。" '請確認主機名稱拼字，或改用 IP；VPN 或區網名稱解析(如 .local)可能尚未啟用。'
     } elseif ($text -match 'Permission denied') {
-        Write-ErrorRequest 'AUTH_REJECTED' "$h 拒絕了這把金鑰。" "請依序確認: (1) 已在 PC2 執行『這台 PC1 產生』的安裝資料夾；(2) 登入的使用者名稱正確，Windows 版金鑰只授權給 PC2 的管理員帳號；(3) 若安裝時加了 -DisablePassword，金鑰必須正確才能登入。無法確定時請到 PC2 本機檢查 SSH 設定。"
+        Write-ErrorRequest 'AUTH_REJECTED' "$h 拒絕了這把金鑰。" "請依序確認: (1) 已在 PC2 執行『這台 PC1 產生』的安裝資料夾；(2) 登入的使用者名稱正確，Windows 版金鑰只授權給 PC2 的管理員帳號；(3) 若安裝時加了 -DisablePassword，金鑰必須正確才能登入；(4) 雲端主機請確認 -Key 是建立主機時下載的私鑰，帳號是映像檔的預設帳號 (常見為 ubuntu、ec2-user、admin、debian)。無法確定時請到 PC2 本機檢查 SSH 設定。"
     } elseif ($text -match 'refused') {
         Write-ErrorRequest 'SSH_NOT_RUNNING' "$h 在線，但 SSH 服務沒有執行或 22 埠不對。" '請在 PC2 重新執行安裝 (INSTALL.cmd / install.sh)，或確認 sshd 服務已啟動；非 22 埠請用 -Port 重新註冊。'
     } elseif ($text -match 'timed out|No route|unreachable|Network is|banner exchange|Connection closed|Connection reset') {
@@ -478,6 +480,32 @@ function Resolve-PcxAddr([string]$h, [int]$ms = 2000) {
     } catch { }
     return @()
 }
+# 私有 / 本機位址 (區網、VPN、CGNAT 100.64/10、loopback、link-local)；其餘視為公網 (例如雲端主機)
+function Test-PrivateAddr([string]$ip) {
+    $a = $null
+    if (-not [Net.IPAddress]::TryParse($ip, [ref]$a)) { return $false }
+    if ($a.IsIPv4MappedToIPv6) { $a = $a.MapToIPv4() }
+    if ($a.AddressFamily -eq 'InterNetworkV6') { return ([Net.IPAddress]::IsLoopback($a) -or $a.IsIPv6LinkLocal -or $a.IsIPv6UniqueLocal) }
+    $b = $a.GetAddressBytes()
+    return ($b[0] -eq 10 -or $b[0] -eq 127 -or ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) -or ($b[0] -eq 192 -and $b[1] -eq 168) -or
+            ($b[0] -eq 169 -and $b[1] -eq 254) -or ($b[0] -eq 100 -and $b[1] -ge 64 -and $b[1] -le 127))
+}
+# 讀取主機公開的主機金鑰 (ssh-keyscan)；測試時可用 PCX_KEYSCAN_FILE 指向假的輸出，不連到任何電腦
+function Get-HostKeyScan([string]$hostName, [int]$port) {
+    $out = if ($env:PCX_KEYSCAN_FILE) { Get-Content -LiteralPath $env:PCX_KEYSCAN_FILE } else { & ssh-keyscan -T 10 -p $port -t ed25519,ecdsa,rsa $hostName 2>$null }
+    @($out | Where-Object { $_ -and $_ -notmatch '^\s*#' -and @($_ -split '\s+').Count -ge 3 })
+}
+# known_hosts 格式的一行 (主機 類型 金鑰) → SHA256 指紋；讀不到回傳 $null
+function Get-KeyFingerprint([string]$line) {
+    $p = @($line -split '\s+')
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('pcx-hk-' + [guid]::NewGuid().ToString('N') + '.pub')
+    try {
+        [IO.File]::WriteAllText($tmp, "$($p[1]) $($p[2])`n")
+        $o = (& ssh-keygen -l -E sha256 -f $tmp 2>$null) -join ' '
+        if ($o -match '(SHA256:[A-Za-z0-9+/]+)') { return $Matches[1] }
+    } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    return $null
+}
 # 區網鄰居表 (ARP) 裡這個 IP 的 MAC；沒有或已失效回傳 $null
 function Get-PcxNeighbor([string]$ip) {
     if ($env:PCX_NO_ARP -or -not (Get-Command Get-NetNeighbor -ErrorAction SilentlyContinue)) { return $null }
@@ -502,22 +530,35 @@ function Get-NetDiag([string]$name, [string]$state, [string]$detail) {
     if ($t.jump) { return @("[diag:VIA_JUMP] $name 經跳板機 $($t.jump) 連線，PC1 無法直接檢測；請先確認跳板機在線，再到跳板機上檢查 $($t.host):$($t.port)。") }
     $port = [int]$t.port
     $lines = @()
+    # Linux (含雲端主機) 沒有 REPAIR.cmd，改提示 systemctl / 雲端主控台
+    $linux = $info -and $info.os -eq 'linux'
     if ($detail -match 'REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed') {
-        return @("[diag:HOSTKEY_CHANGED] $name 的主機金鑰和先前記錄的不同 (重裝 OpenSSH、重灌，或連到了另一台電腦)。確認是同一台後，在 PC1 執行 ssh-keygen -R $($t.host) 再 pcx status $name。")
+        $spec = if ($port -ne 22) { "'[$($t.host)]:$port'" } else { $t.host }
+        return @("[diag:HOSTKEY_CHANGED] $name 的主機金鑰和先前記錄的不同 (重裝 OpenSSH、重灌、雲端主機重建，或連到了另一台/冒充的電腦)。確認是同一台後 (雲端主機請和主控台顯示的指紋比對)，在 PC1 執行 ssh-keygen -R $spec 再 pcx status $name。")
     }
     $ips = @(Resolve-PcxAddr $t.host)
     if (-not $ips.Count) { return @("[diag:DNS] 解析不到 $($t.host)。請改用 IP 註冊 (pcx add $name <帳號>@<IP>)。") }
     $ip = $ips[0]
+    $public = -not (Test-PrivateAddr $ip)
     $tcp = Test-TcpPort $ip $port
     if ($tcp -eq 'open') {
         if ($state -eq 'key-rejected') {
-            $lines += "[diag:KEY_REJECTED] $ip`:$port 有 sshd 回應，但拒絕了 PC1 的金鑰：PC2 上的 pcx 金鑰被移除 (例如重裝 OpenSSH 後還沒執行 INSTALL.cmd)，或註冊的帳號不對 ($($t.user))。請在 PC2 執行安裝資料夾裡的 INSTALL.cmd (或 REPAIR.cmd 檢查)。"
+            $lines += if ($linux) {
+                "[diag:KEY_REJECTED] $ip`:$port 有 sshd 回應，但拒絕了 PC1 的金鑰：主機上 ~/.ssh/authorized_keys 沒有這把金鑰 (雲端主機重建或換了金鑰對、金鑰被移除)，或註冊的帳號不對 ($($t.user)；雲端映像檔的預設帳號常見為 ubuntu、ec2-user、admin、debian)。請用正確的私鑰與帳號重新註冊: pcx add $name <帳號>@$($t.host) -Key <私鑰>。"
+            } else {
+                "[diag:KEY_REJECTED] $ip`:$port 有 sshd 回應，但拒絕了 PC1 的金鑰：PC2 上的 pcx 金鑰被移除 (例如重裝 OpenSSH 後還沒執行 INSTALL.cmd)，或註冊的帳號不對 ($($t.user))。請在 PC2 執行安裝資料夾裡的 INSTALL.cmd (或 REPAIR.cmd 檢查)。"
+            }
         } elseif ($state -ne 'online') {
-            $lines += "[diag:SSH_HANDSHAKE] $ip`:$port 連得上，但 SSH 交握失敗 (那個埠可能不是 sshd，或 sshd 異常)。請在 PC2 執行 REPAIR.cmd 診斷。"
+            $lines += if ($linux) {
+                "[diag:SSH_HANDSHAKE] $ip`:$port 連得上，但 SSH 交握失敗 (那個埠可能不是 sshd，或 sshd 異常；fail2ban 等封鎖工具也可能在交握時斷線)。請在主機上執行 sudo systemctl status ssh (或 sshd) 檢查。"
+            } else {
+                "[diag:SSH_HANDSHAKE] $ip`:$port 連得上，但 SSH 交握失敗 (那個埠可能不是 sshd，或 sshd 異常)。請在 PC2 執行 REPAIR.cmd 診斷。"
+            }
         }
         return $lines
     }
     if ($tcp -eq 'refused') {
+        if ($linux) { return @("[diag:PORT_CLOSED] $ip 在線，但 $port 埠沒有程式在等待連線：sshd 沒有執行，或註冊的埠號不對。請在主機上執行 sudo systemctl status ssh (或 sshd)；雲端主機連不進去時，可用雲端業者網頁主控台的序列主控台/瀏覽器 SSH 登入檢查。") }
         return @("[diag:PORT_CLOSED] $ip 在線，但 $port 埠沒有程式在等待連線：sshd 服務停止、服務登記不見了 (例如執行過 sc.exe delete sshd) 或啟動失敗。請在 PC2 執行 REPAIR.cmd，選 1 自動修復 (服務登記遺失會自動補回)。")
     }
     # 逾時 / 不通：分辨「主機在線但埠被擋」與「主機不見了」
@@ -526,12 +567,19 @@ function Get-NetDiag([string]$name, [string]$state, [string]$detail) {
     $alive = $ping -or ($nb -and $nb.State -in 'Reachable', 'Delay', 'Probe', 'Permanent')
     $how = @(if ($ping) { 'ping 有回應' }; if ($nb -and $nb.State -ne 'Stale') { "區網 ARP 有回應 (MAC $($nb.Mac))" }) -join '、'
     if ($alive) {
-        $lines += "[diag:PORT_FILTERED] $ip 在線 ($how)，但 $port 埠沒有回應 (逾時)：多半是 PC2 的防火牆擋下。常見原因：pcx 的防火牆規則被停用、規則只套用在「私人」網路而 PC2 目前的網路被設成「公用」、規則的來源限制不包含 PC1，或有封鎖規則蓋過允許規則。請在 PC2 執行 REPAIR.cmd，它會指出是哪一項並可自動修復。"
+        $lines += if ($linux) {
+            "[diag:PORT_FILTERED] $ip 在線 ($how)，但 $port 埠沒有回應 (逾時)：多半是防火牆擋下 (主機內的 ufw/firewalld、雲端安全群組，或來源限制不包含 PC1)。請在主機上執行 sudo ufw status (或 sudo firewall-cmd --list-all) 檢查。"
+        } else {
+            "[diag:PORT_FILTERED] $ip 在線 ($how)，但 $port 埠沒有回應 (逾時)：多半是 PC2 的防火牆擋下。常見原因：pcx 的防火牆規則被停用、規則只套用在「私人」網路而 PC2 目前的網路被設成「公用」、規則的來源限制不包含 PC1，或有封鎖規則蓋過允許規則。請在 PC2 執行 REPAIR.cmd，它會指出是哪一項並可自動修復。"
+        }
         if ($info -and $info.mac -and $nb -and $nb.Mac -ne $info.mac) {
             $lines += "[diag:IP_CHANGED] 注意: $ip 現在的 MAC ($($nb.Mac)) 和註冊時 ($($info.mac)) 不同，這個 IP 可能已經是另一台電腦。"
         }
     } else {
         $lines += "[diag:NO_RESPONSE] $ip 完全沒有回應 (ping、ARP、$port 埠都沒有)：PC2 關機/睡眠、換了網路，或 IP 變了。(Windows 預設不回應 ping，所以這裡只能當參考)"
+    }
+    if ($public) {
+        $lines += "[diag:CLOUD_HINT] $ip 是公網位址 (例如雲端主機)：也請確認 (1) 雲端安全群組/防火牆允許 PC1 目前的公網 IP (家用或行動網路的 IP 常會變)；(2) 主機沒有被停止或重建 (重建後公網 IP 可能改變，請到雲端主控台查看)；(3) fail2ban 等工具沒有封鎖 PC1 的 IP。"
     }
     # 找可能的新 IP：電腦名稱解析、MAC 位址
     $cands = [ordered]@{}
@@ -544,7 +592,7 @@ function Get-NetDiag([string]$name, [string]$state, [string]$detail) {
     foreach ($x in $cands.Keys) {
         $lines += "[diag:IP_CHANGED] $name 可能換了 IP: $x (依$($cands[$x]))。確認後重新註冊: $(@(Get-RestoreLines $name (New-HostTarget $x $t.user $t.port '') $null)[0]) (MCP 登記會保留)"
     }
-    if (-not $cands.Count -and $ip -match '^\d+\.\d+\.\d+\.\d+$' -and -not $Scan) {
+    if (-not $cands.Count -and $ip -match '^\d+\.\d+\.\d+\.\d+$' -and -not $public -and -not $Scan) {
         $lines += "[diag:SCAN_HINT] 若懷疑 IP 變了，可掃描同網段找開著 $port 埠的電腦: pcx status $name -Scan"
     }
     return $lines
@@ -556,6 +604,8 @@ function Invoke-SubnetScan([string]$name) {
     $ip = if ($t -and $t.host) { @(Resolve-PcxAddr $t.host)[0] } else { $null }
     if (-not $ip -or $ip -notmatch '^(\d+\.\d+\.\d+)\.\d+$' -or $t.jump) { return @("[diag:SCAN_SKIPPED] $name 不是區網 IPv4 位址 (或經跳板機)，無法掃描。") }
     $prefix = $Matches[1]; $port = [int]$t.port
+    # 公網位址 (例如雲端主機) 的同網段是別人的主機，掃描等於對陌生主機做連接埠掃描 (也可能違反雲端業者的使用條款)，一律不做
+    if (-not (Test-PrivateAddr $ip)) { return @("[diag:SCAN_SKIPPED] $name 的位址 $ip 是公網位址 (例如雲端主機)，同網段是別人的主機，pcx 不會掃描。雲端主機換了 IP 請到雲端主控台查看新 IP，再 pcx add $name <帳號>@<新 IP> 重新註冊。") }
     $mine = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object IPAddress)
     Write-Host "掃描 $prefix.1-254 的 $port 埠 (約 3~5 秒) ..."
     $open = @(1..254 | ForEach-Object { "$prefix.$_" } | Where-Object { $_ -notin $mine } | ForEach-Object -ThrottleLimit 64 -Parallel {
@@ -935,6 +985,8 @@ Windows Update 失敗、apt 被鎖住等)，會印出固定格式的區塊：
   SSH_NOT_RUNNING         主機在線但 sshd 沒跑或埠不對 (重新執行安裝檔，或 -Port 重新註冊)
   DNS_FAILED              主機名稱解析不到，改用 IP
   HOSTKEY_CHANGED         PC2 主機金鑰變了 (重灌/換機/被冒充)；確認後 ssh-keygen -R <IP>
+  HOSTKEY_MISMATCH        add -HostKey：主機提供的指紋和你給的不同 (可能被冒充或抄錯)；沒有註冊
+  HOSTKEY_SCAN_FAILED     add -HostKey：讀不到主機金鑰 (連不上、埠不對、安全群組擋下)
   KEY_UNREADABLE          讀不到私鑰 (權限、檔案不存在、沙盒看不到使用者資料夾)
   NETWORK_BLOCKED         本機擋了連線 (AI 沙盒、防火牆、防毒)
   SSH_CLIENT_MISSING      PC1 沒有 ssh (設定 > 選用功能 > OpenSSH 用戶端)
@@ -949,6 +1001,8 @@ Windows Update 失敗、apt 被鎖住等)，會印出固定格式的區塊：
   REPAIR_FAILED / DOCTOR_FAILED / REPAIR_NOT_SUPPORTED   修復或檢查沒有完成 (repair 目前只支援 Windows PC2)
   [diag:...] (pcx status/doctor 的診斷，不是錯誤)  PORT_CLOSED=sshd 沒在執行  PORT_FILTERED=主機在線但 22 埠被擋
              NO_RESPONSE=完全沒回應  IP_CHANGED=可能換了 IP  KEY_REJECTED=金鑰被拒  HOSTKEY_CHANGED=主機金鑰變了
+             CLOUD_HINT=公網位址，請查雲端安全群組/主機狀態  SCAN_SKIPPED=公網位址或跳板機不掃描
+  [hint:HOSTKEY_TOFU] 公網主機第一次連線時自動信任了主機金鑰，請和雲端主控台的指紋比對 (下次可用 -HostKey)
   [hint:VERSION_MISMATCH] 已安裝的 pcx 與專案資料夾不一致 (pcx version 看詳情，專案資料夾執行 pcx install 更新)
   MCP_NEEDS_USER          pcx mcp add 要由使用者在一般終端機親自執行並確認
   MCP_NOT_REGISTERED      這台電腦沒有這個 MCP 代號的登記 (pcx mcp list)
@@ -966,14 +1020,21 @@ env = @'
   網線直連            兩邊手動設同網段固定 IP (例如 192.168.50.1 / .2)，其餘相同
   VPN (Tailscale 等)  pcx invite windows -AllowFrom 100.64.0.0/10；pcx add 用 VPN 的 IP 或名稱
   指定來源網段        pcx invite ubuntu -AllowFrom 192.168.1.0/24
-  雲端 VM             pcx add vm1 ubuntu@公網IP -Key C:\keys\vm.pem  (通常不需要 invite)
-  經跳板機            pcx add pc2 admin@內網IP -Jump user@跳板機
+  雲端 VM             pcx add vm1 ubuntu@公網IP或網域 -Key C:\keys\vm.pem -HostKey SHA256:...  (通常不需要 invite)
+  經跳板機            pcx add pc2 admin@內網IP -Jump user@跳板機；跳板機也要金鑰時先 pcx add bastion ... -Key，再 -Jump bastion
   非 22 埠            加 -Port 2222
 
-雲端不要把 22 埠對全網際網路開放：安全群組只允許你的固定 IP，或改走 VPN。
+雲端主機 (VPS / AWS / GCP / Azure 等有公網 IP 的 linux)：
+  - 安全群組/防火牆只允許 PC1 的公網 IP (家用 IP 會變時改走 VPN)；不要把 SSH 埠對全網際網路開放。
+  - 只用金鑰登入；確認可連線後 pcx harden 關閉密碼登入 (Ubuntu/Debian 用 ssh 服務，Amazon Linux/RHEL 用 sshd，都支援)。
+  - 用 -HostKey 比對雲端主控台顯示的主機金鑰指紋；沒給時第一次連線會自動信任並印出 [hint:HOSTKEY_TOFU]，請自行比對。
+  - 映像檔預設帳號 (ubuntu、ec2-user 等) 多半有免密碼 sudo，等同把 root 交給 AI；只需一般操作時建議另建低權限帳號。
+  - .pem 放在只有你能讀的位置 (Windows 上其他帳號可讀時 ssh 會拒用，回報 KEY_UNREADABLE)。
+  - 不需要 invite；若仍要用 pcx invite ubuntu，記得加 -AllowFrom <PC1 公網IP>，否則金鑰只接受私有網段來源。
+  - pcx status -Scan 不會掃描公網網段 (那是別人的主機)。
 
 參數一覽：
-  add       -Port 22  -Key <私鑰>  -Jump <user@跳板機>  -Force (同一台已用別的名稱註冊時仍要新增)
+  add       -Port 22  -Key <私鑰>  -Jump <user@跳板機|已註冊的名稱>  -HostKey SHA256:...  -Force (同一台已用別的名稱註冊時仍要新增)
   invite    -AllowFrom <LocalSubnet | 網段 | 100.64.0.0/10 | Any>  -DisablePassword  -UpgradeServer
             -PasswordlessSudo (僅 Ubuntu，等同 root)  -SingleFile  -Out <名稱>  -Arch x64|arm64  -NoBundle  -SkipInstall (僅 Windows)
   執行      -RunTimeout 120 (遠端指令總逾時秒數)  -Timeout 60 (連線逾時)  -Encoding utf-8 (亂碼改 950)
@@ -1668,7 +1729,7 @@ rm -f "$tmp"
 
 'add' {
     $name = $A; $target = $B
-    if (-not $name -or -not $target) { throw '用法: pcx add <名稱> <user@主機> [-Port 22] [-Key 私鑰] [-Jump user@跳板機]' }
+    if (-not $name -or -not $target) { throw '用法: pcx add <名稱> <user@主機> [-Port 22] [-Key 私鑰] [-Jump user@跳板機|已註冊的名稱] [-HostKey SHA256:...]' }
     if ($name -notmatch '^[A-Za-z0-9_-]+$' -or $name -in $Verbs) { throw "名稱只能用英數字、- 、_，且不可與指令同名: $name" }
 
     if ($target -match '^(.+)@(.+)$') { $user = $Matches[1]; $hostName = $Matches[2] } else { $user = $null; $hostName = $target }
@@ -1686,11 +1747,45 @@ rm -f "$tmp"
     }
 
     if ($Key) { $idFile = (Resolve-Path $Key).Path } else { Ensure-Key; $idFile = $DefaultKey }
+    # ProxyJump 連到跳板機時只套用跳板機自己的 ssh 設定，不會用這裡的 -Key
+    if ($Jump -and $Key -and -not (Get-Hosts).ContainsKey($Jump)) {
+        Write-Host "提醒: 連到跳板機 $Jump 時不會使用 -Key 指定的私鑰 (只用於最後的目標主機)。若跳板機也需要這把金鑰，請先 pcx add bastion <帳號>@<跳板機> -Key <私鑰> 註冊跳板機，再用 -Jump bastion。" -ForegroundColor Yellow
+    }
+
+    # -HostKey：先讀主機公開的金鑰、比對使用者從雲端主控台取得的指紋，相符才寫入 known_hosts 並要求嚴格比對；
+    # 沒給時沿用 accept-new (第一次連線自動記下，之後變了就拒絕)
+    $knownHosts = Join-Path $SshDir 'known_hosts'
+    $hostSpec = if ($Port -ne 22) { "[$hostName]:$Port" } else { $hostName }
+    $verified = @()
+    if ($HostKey) {
+        if ($Jump) { throw '-HostKey 目前不能和 -Jump 一起使用 (PC1 無法直接讀取跳板機後方主機的金鑰)。請不加 -HostKey 註冊，再到跳板機上用 ssh-keygen -lf 確認目標主機的指紋。' }
+        $want = ($HostKey.Trim() -replace '^SHA256:', '').TrimEnd('=')
+        if ($want -notmatch '^[A-Za-z0-9+/]{20,}$') { throw "-HostKey 格式不正確: $HostKey (應為 SHA256:xxxx，例如雲端主控台或 ssh-keygen -lf 顯示的指紋)" }
+        New-Item -ItemType Directory -Force -Path $SshDir | Out-Null
+        $scanned = @(Get-HostKeyScan $hostName $Port)
+        if (-not $scanned.Count) {
+            Write-ErrorRequest 'HOSTKEY_SCAN_FAILED' "讀不到 $hostSpec 的主機金鑰 (連不上，或那個埠不是 sshd)，無法比對 -HostKey。" '請確認位址、埠號與雲端安全群組允許 PC1 的公網 IP 後重試。'
+            exit 1
+        }
+        $seen = @()
+        foreach ($line in $scanned) {
+            $fp = Get-KeyFingerprint $line
+            if (-not $fp) { continue }
+            $seen += "$fp ($(@($line -split '\s+')[1]))"
+            if (($fp -replace '^SHA256:', '').TrimEnd('=') -ceq $want) { $verified += $line }
+        }
+        if (-not $verified.Count) {
+            Write-ErrorRequest 'HOSTKEY_MISMATCH' "$hostSpec 提供的主機金鑰指紋與 -HostKey 不符，可能連到了冒充的主機 (或指紋抄錯、主機已重建)。主機提供的指紋: $($seen -join '、')" '請到雲端主控台 (或主機的開機記錄) 重新確認指紋；確認無誤前不要連線。沒有註冊、也沒有寫入 known_hosts。'
+            exit 1
+        }
+        Write-Host "主機金鑰指紋相符: SHA256:$want"
+    }
+
 
     $lines = @("# >>> pcx $name >>>", "Host $name", "    HostName $hostName")
     if ($user) { $lines += "    User $user" }
     $lines += "    Port $Port", "    IdentityFile `"$($idFile -replace '\\', '/')`"", '    IdentitiesOnly yes',
-              '    StrictHostKeyChecking accept-new', '    ServerAliveInterval 15'
+              "    StrictHostKeyChecking $(if ($verified.Count) { 'yes' } else { 'accept-new' })", '    ServerAliveInterval 15'
     if ($Jump) { $lines += "    ProxyJump $Jump" }
     $lines += "# <<< pcx $name <<<"
 
@@ -1704,6 +1799,14 @@ rm -f "$tmp"
     $existing = Get-Content $SshConfig -Raw
     if ($existing -and -not $existing.EndsWith("`n")) { Add-Content $SshConfig '' }
     Add-Content $SshConfig ($lines -join "`n")
+    if ($verified.Count) {
+        # 舊紀錄 (例如主機重建前) 先移除，再寫入剛驗證過的金鑰
+        if (Test-Path $knownHosts) { & ssh-keygen -R $hostSpec -f $knownHosts *> $null }
+        $kh = @($verified | ForEach-Object { $p = @($_ -split '\s+'); "$hostSpec $($p[1]) $($p[2])" })
+        $existing = if (Test-Path $knownHosts) { Get-Content $knownHosts -Raw } else { '' }
+        if ($existing -and -not $existing.EndsWith("`n")) { Add-Content $knownHosts '' }
+        Add-Content $knownHosts ($kh -join "`n")
+    }
 
     Write-Host "測試連線到 $target ..."
     $r = Invoke-Capture -CmdArgs (@(Get-SshOpts) + @('-T', $name, 'uname -s')) -TimeoutSec ($Timeout + 15)
@@ -1725,11 +1828,16 @@ rm -f "$tmp"
             $ips = @(Resolve-PcxAddr $hostName)
             if ($ips.Count) {
                 $tcp = Test-TcpPort $ips[0] $Port
-                $msg = switch ($tcp) {
+                $pub = -not (Test-PrivateAddr $ips[0])
+                $msg = if ($pub -and $tcp -eq 'refused') {
+                    "[diag:PORT_CLOSED] $($ips[0]) 在線，但 $Port 埠沒有程式在等待連線：sshd 沒有執行，或埠號不對 (請確認 -Port)。"
+                } elseif ($pub -and $tcp -eq 'timeout') {
+                    "[diag:PORT_FILTERED_OR_OFFLINE] $($ips[0]):$Port 沒有回應：雲端安全群組/防火牆沒有允許 PC1 目前的公網 IP、主機已停止，或位址/埠號不對。請到雲端主控台確認。"
+                } else { switch ($tcp) {
                     'refused' { "[diag:PORT_CLOSED] $($ips[0]) 在線，但 $Port 埠沒有程式在等待連線 (sshd 沒有執行或服務登記不見了)。請在 PC2 執行 REPAIR.cmd。" }
                     'timeout' { "[diag:PORT_FILTERED_OR_OFFLINE] $($ips[0]):$Port 沒有回應：PC2 關機/IP 不對，或 PC2 防火牆擋下 (規則被停用、網路被設成「公用」、來源限制)。PC2 開著的話請在 PC2 執行 REPAIR.cmd 診斷。" }
                     default { $null }
-                }
+                } }
                 if ($msg) { Write-Host $msg }
             }
         }
@@ -1760,6 +1868,18 @@ rm -f "$tmp"
     if ($mac) { $h[$name].mac = $mac }    if ($prev -and $prev.mcp -and $prev.mcp.Count) { $h[$name].mcp = $prev.mcp; Write-Host "保留 $name 原有的 MCP 登記: $(@($prev.mcp.Keys | Sort-Object) -join ', ')" }
     Save-Hosts $h
     Write-Host "連線成功 ($os，管理員權限: $(if ($isAdmin) { '有' } else { '沒有' }))。現在可執行: pcx $name `"hostname`""
+    # 公網主機沒有用 -HostKey 驗證時，印出第一次連線自動記下的指紋，請使用者和雲端主控台比對
+    $isPublic = (-not $Jump) -and [bool](@(Resolve-PcxAddr $hostName) | Where-Object { -not (Test-PrivateAddr $_) })
+    if (-not $verified.Count -and $isPublic -and (Test-Path $knownHosts)) {
+        $fps = @(& ssh-keygen -l -F $hostSpec -f $knownHosts 2>$null | Where-Object { $_ -match 'SHA256:' } | ForEach-Object { if ($_ -match '(SHA256:\S+).*\((\w+)\)\s*$') { "$($Matches[1]) ($($Matches[2]))" } else { $_ } })
+        if ($fps.Count) {
+            Write-Host "[hint:HOSTKEY_TOFU] $hostName 是公網位址，第一次連線時已自動信任它的主機金鑰: $($fps -join '、')"
+            Write-Host "  請和雲端主控台 (或主機的開機記錄) 顯示的指紋比對；不同就可能連到了冒充的主機，請立刻 pcx forget $name。下次可加 -HostKey SHA256:... 先驗證再連線。"
+        }
+    }
+    if ($os -eq 'linux' -and $isAdmin -and $isPublic) {
+        Write-Host "提醒: $name 的這個帳號有免密碼 sudo，透過 pcx 操作等同 root (雲端映像檔的預設帳號多半如此)。若只需要一般操作，建議在主機上另建權限較低的帳號給 pcx 使用。"
+    }
     if (-not $isAdmin) {
         if ($os -eq 'linux') {
             Write-ErrorRequest 'NO_ADMIN' "$name 上這個帳號沒有『免密碼 sudo』，需要 root 的操作 (安裝套件、重啟服務、pcx harden/teardown) 會失敗。" '若需要，請讓 PC2 設定免密碼 sudo (重新產生安裝資料夾時加 -PasswordlessSudo，等同給予 root 權限)；不需要 root 的操作可以照常使用。'
@@ -1821,10 +1941,14 @@ rm -f "$tmp"
         $script = @'
 S=""
 if [ "$(id -u)" -ne 0 ]; then
-  if sudo -n true 2>/dev/null; then S="sudo -n"; else echo "[errorRequest:HARDEN_NO_SUDO]"; echo "  問題: 這個帳號沒有免密碼 sudo，無法修改 sshd 設定。"; echo "  需要: 請在 PC2 本機執行: printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/00-pcx.conf && sudo systemctl reload ssh"; exit 3; fi
+  if sudo -n true 2>/dev/null; then S="sudo -n"; else echo "[errorRequest:HARDEN_NO_SUDO]"; echo "  問題: 這個帳號沒有免密碼 sudo，無法修改 sshd 設定。"; echo "  需要: 請在 PC2 本機執行: printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/00-pcx.conf && (sudo systemctl reload ssh || sudo systemctl reload sshd)"; exit 3; fi
 fi
 # 檔名用 00- 開頭：sshd 對同一設定採用「最先讀到的值」，用 99- 會被 50-cloud-init.conf 等檔案的 PasswordAuthentication yes 蓋過
 D=/etc/ssh/sshd_config.d
+# 較舊的發行版 (CentOS 7、Amazon Linux 2、RHEL 8 等) 的 sshd_config 沒有 Include sshd_config.d，寫進去不會生效
+if ! $S grep -Eqi '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' /etc/ssh/sshd_config; then
+  echo "[errorRequest:HARDEN_FAILED]"; echo "  問題: 這台的 /etc/ssh/sshd_config 沒有載入 sshd_config.d (較舊的發行版)，pcx 不直接改主設定檔，密碼登入未變動。"; echo "  需要: 請在主機上把 /etc/ssh/sshd_config 的 PasswordAuthentication 與 KbdInteractiveAuthentication (或 ChallengeResponseAuthentication) 改成 no，sudo sshd -t 檢查後 sudo systemctl reload sshd。"; exit 4
+fi
 printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | $S tee "$D/00-pcx.conf" >/dev/null
 if ! $S /usr/sbin/sshd -t; then
   $S rm -f "$D/00-pcx.conf"
@@ -1832,7 +1956,10 @@ if ! $S /usr/sbin/sshd -t; then
 fi
 $S rm -f "$D/99-remote.conf"   # 舊版 pcx 的檔名
 grep -qxF 'password_disabled=1' /etc/ssh/pcx-state 2>/dev/null || echo 'password_disabled=1' | $S tee -a /etc/ssh/pcx-state >/dev/null
-$S systemctl reload ssh && echo "已關閉密碼登入 (只留金鑰)。"
+# Debian/Ubuntu 的服務叫 ssh；Amazon Linux、RHEL、Fedora 等叫 sshd
+if $S systemctl reload ssh 2>/dev/null || $S systemctl reload sshd; then echo "已關閉密碼登入 (只留金鑰)。"; else
+  echo "[errorRequest:HARDEN_FAILED]"; echo "  問題: 設定已寫入 $D/00-pcx.conf，但重新載入 SSH 服務 (ssh / sshd) 失敗，尚未生效。"; echo "  需要: 請在主機上執行 sudo systemctl status ssh (或 sshd) 查看原因並重新載入。"; exit 4
+fi
 '@
         $remote = 'bash -s'
     } else {
@@ -1988,6 +2115,11 @@ Write-Host '已設定關閉密碼登入，sshd 約 3 秒後重啟。'
     $diag = if ($res.State -ne 'online') { @(Get-NetDiag $name $res.State $res.Detail) } else { @() }
     foreach ($l in $diag) { Write-Host "  $l" }
     if ($Scan) { foreach ($l in @(Invoke-SubnetScan $name)) { Write-Host "  $l" } }
+    if ($res.State -ne 'online' -and $info.os -eq 'linux') {
+        Write-Host "`n連不上，無法檢查主機內部設定。請在主機本機 (雲端主機可用業者網頁主控台的序列主控台/瀏覽器 SSH) 執行："
+        Write-Host '  sudo systemctl status ssh (或 sshd)、sudo sshd -t、sudo ufw status (或 sudo firewall-cmd --list-all)、檢查 ~/.ssh/authorized_keys。'
+        exit 1
+    }
     if ($res.State -ne 'online') {
         Write-Host "`n連不上，無法檢查 PC2 內部設定。請在 PC2 本機執行安裝資料夾裡的 REPAIR.cmd (右鍵以系統管理員身分執行)："
         Write-Host '  它會檢查 sshd 服務登記/啟動、設定檔、22 埠、防火牆規則 (停用、網路設定檔、來源、封鎖規則)、金鑰，並可自動修復或移除重裝。'
