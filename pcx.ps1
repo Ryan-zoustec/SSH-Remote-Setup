@@ -678,7 +678,7 @@ function Get-PcxGitInfo([string]$dir) {
         Tag = $(if ($tags.Count) { $tags -join ', ' } else { $null }); Dirty = $dirty }
 }
 
-# 版號 (git 提交編號短碼 + tag)：pcx install 會寫入 ~\.pcxersion.json，因為安裝的副本沒有 .git。
+# 版號 (git 提交編號短碼 + tag)：pcx install 會寫入 ~\.pcx\version.json，因為安裝的副本沒有 .git。
 # 讀取順序：執行中 pcx.ps1 所在資料夾是 git 專案就直接問 git → 旁邊的 version.json → 舊版安裝留下的 source.json → 「未知」
 $PcxVersionFile = 'version.json'
 function Get-PcxVersion([string]$dir = $PSScriptRoot) {

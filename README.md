@@ -189,7 +189,7 @@ pcx version                           # 版號 (git 提交編號) 與已安裝�
 
 直接打 `pcx`（包含 AI 工具與 MCP 用戶端）用的是 `~\.pcx` 裡的已安裝副本。`git pull` 之後沒有再 `pcx install`，就會跑到舊版；用舊副本 `pcx invite` 產生的安裝資料夾也會混入舊腳本。`pcx version`、`pcx status`、`pcx guide` 與視窗精靈會比對兩邊的檔案，不一致時提示 `[hint:VERSION_MISMATCH]`（視窗精靈會直接問你要不要更新）。`pcx install` 會記下專案資料夾的位置，之後在任何資料夾都能比對。
 
-版號就是 git 提交編號短碼（例如 `03ce194`，有 tag 時一併顯示）：`pcx help` 第二行、`pcx version` 與視窗精靈的標題列都看得到。已安裝的副本沒有 `.git`，所以 `pcx install` 會把提交編號寫進 `~\.pcxersion.json`；找不到時顯示「未知」。
+版號就是 git 提交編號短碼（例如 `03ce194`，有 tag 時一併顯示）：`pcx help` 第二行、`pcx version` 與視窗精靈的標題列都看得到。已安裝的副本沒有 `.git`，所以 `pcx install` 會把提交編號寫進 `~\.pcx\version.json`；找不到時顯示「未知」。
 ## 使用 PC2 上的 MCP
 
 `pcx mcp` 讓 PC1 的 AI 工具（Claude Code、Codex 等 MCP 用戶端）使用**裝在 PC2 上的 stdio 版 MCP**：pcx 經 SSH 在 PC2 啟動它，把 stdin/stdout 原樣接回 PC1。不開任何連接埠，也不改 PC2 的設定。
