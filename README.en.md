@@ -89,7 +89,7 @@ Do what the "需要" (need) line says, then continue. An AI agent that sees this
 
 | Source | Codes |
 |---|---|
-| PC1 connection | `SSH_CLIENT_MISSING`, `HOST_NOT_REGISTERED`, `DUPLICATE_HOST`, `AUTH_REJECTED`, `UNREACHABLE`, `SSH_NOT_RUNNING`, `DNS_FAILED`, `HOSTKEY_CHANGED`, `KEY_UNREADABLE`, `NETWORK_BLOCKED`, `CONNECT_FAILED` |
+| PC1 connection | `SSH_CLIENT_MISSING`, `HOST_NOT_REGISTERED`, `DUPLICATE_HOST`, `AUTH_REJECTED`, `UNREACHABLE`, `SSH_NOT_RUNNING`, `DNS_FAILED`, `HOSTKEY_CHANGED`, `HOSTKEY_MISMATCH`, `HOSTKEY_SCAN_FAILED`, `KEY_UNREADABLE`, `NETWORK_BLOCKED`, `CONNECT_FAILED` |
 | Rights and execution | `NO_ADMIN`, `ADMIN_REQUIRED`, `SUDO_PASSWORD_REQUIRED`, `RUN_TIMEOUT` |
 | Remote MCP | `MCP_NEEDS_USER`, `MCP_NOT_REGISTERED`, `MCP_TEST_FAILED`, `MCP_SCAN_FAILED` |
 | harden / removal | `HARDEN_PRECHECK_FAILED`, `HARDEN_NO_ADMIN`, `HARDEN_NO_SUDO`, `HARDEN_FAILED`, `HARDEN_VERIFY_FAILED`, `HARDEN_NOT_EFFECTIVE`, `TEARDOWN_FAILED`, `UNINSTALL_PARTIAL` |
@@ -112,6 +112,24 @@ See `pcx help errors` for what each code means.
 | Port other than 22 | Add `-Port 2222` to `pcx add` |
 
 In the cloud, never open port 22 to the whole internet: restrict the security group to your fixed IP, or use a VPN.
+
+### Cloud servers (VPS, AWS, GCP, Azure and other Linux hosts with a public IP)
+
+A cloud server usually already has SSH and the private key you downloaded when you created it, so you can run `pcx add` directly. After that it works like a LAN Ubuntu PC2: bash syntax and `sudo -n`.
+
+```powershell
+pcx add vm1 ubuntu@203.0.113.10 -Key C:\keys\vm.pem -HostKey SHA256:xxxxxxxx   # fingerprint from the cloud console or the server's boot log
+pcx vm1 "uname -a"
+pcx harden vm1                                                                  # disable password login once the key works
+```
+
+- **Host key check**: with `-HostKey`, pcx reads the server's host keys and compares fingerprints first. It registers the host and writes `known_hosts` (strict checking from then on) only on a match. On a mismatch it reports `HOSTKEY_MISMATCH` and writes nothing. Without `-HostKey`, the first connection trusts the key automatically, and for a public address pcx prints `[hint:HOSTKEY_TOFU]` with the fingerprint for you to compare. `-HostKey` cannot be combined with `-Jump` yet.
+- **Jump host with a key**: `-Key` applies only to the final host. If the jump host needs the key too, register it first (`pcx add bastion user@jumphost -Key ...`) and use `-Jump bastion`.
+- **Key only**: `pcx harden` supports Debian/Ubuntu (`ssh` service) and Amazon Linux, RHEL and Fedora (`sshd` service). On older distributions whose `sshd_config` does not include `sshd_config.d`, it stops and explains instead of writing a setting that would have no effect.
+- **Privileges**: default image accounts (ubuntu, ec2-user and so on) usually have passwordless sudo, which gives the AI root. pcx warns about this when you register the host. If only ordinary operations are needed, create a less privileged account for pcx.
+- **Private key**: keep the `.pem` where only you can read it. If other Windows accounts can read it, ssh refuses it and pcx reports `KEY_UNREADABLE`.
+- **When it cannot connect**: for a public address `pcx status` adds `[diag:CLOUD_HINT]` (security group, stopped or rebuilt instance, fail2ban). For Linux hosts it points to `systemctl status ssh/sshd` and the provider's serial console instead of REPAIR.cmd. `-Scan` never scans a public range, because those are other people's hosts.
+- Cloud servers do not need `invite`. If you still use `pcx invite ubuntu`, add `-AllowFrom <PC1 public IP>`; otherwise the pcx key only accepts connections from private ranges.
 
 ## Daily use
 

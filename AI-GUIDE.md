@@ -81,7 +81,7 @@ cd <資料夾>
 pcx add pc2 <使用者>@<IP>
 ```
 
-其他情況：雲端 VM 用 `pcx add vm1 ubuntu@<公網IP> -Key <pem路徑>`；經跳板機加 `-Jump 使用者@跳板機`；非 22 埠加 `-Port N`。
+其他情況：雲端 VM 用 `pcx add vm1 ubuntu@<公網IP或網域> -Key <pem路徑>`，使用者能提供主控台的主機金鑰指紋時加 `-HostKey SHA256:...`；經跳板機加 `-Jump 使用者@跳板機`（跳板機也要金鑰時先註冊它，再 `-Jump <名稱>`）；非 22 埠加 `-Port N`。看到 `[hint:HOSTKEY_TOFU]` 時，把指紋轉告使用者請他和雲端主控台比對；不要自行開放安全群組或用 `-AllowFrom Any`。
 
 - 成功：印出「連線成功 (windows|linux，管理員權限: 有/沒有)」。
 - 失敗：會印出 `[errorRequest:...]`，依上方規則停下來轉告使用者。
@@ -136,7 +136,7 @@ pcx clean                          # 清理遠端存取已不存在的註冊（�
 
 ## 4. 錯誤對照
 
-多數情況 `pcx` 會直接印出對應的 `[errorRequest:代碼]`（如 `AUTH_REJECTED`、`UNREACHABLE`、`SSH_NOT_RUNNING`、`HOSTKEY_CHANGED`、`KEY_UNREADABLE`、`NETWORK_BLOCKED`、`ADMIN_REQUIRED`、`SUDO_PASSWORD_REQUIRED`、`RUN_TIMEOUT`），請依規則轉告使用者。下表是這些情況的背景說明，**不是讓你自行處理的步驟**：
+多數情況 `pcx` 會直接印出對應的 `[errorRequest:代碼]`（如 `AUTH_REJECTED`、`UNREACHABLE`、`SSH_NOT_RUNNING`、`HOSTKEY_CHANGED`、`HOSTKEY_MISMATCH`、`KEY_UNREADABLE`、`NETWORK_BLOCKED`、`ADMIN_REQUIRED`、`SUDO_PASSWORD_REQUIRED`、`RUN_TIMEOUT`），請依規則轉告使用者。下表是這些情況的背景說明，**不是讓你自行處理的步驟**：
 
 | 現象 | 可能原因 | 處理 |
 |---|---|---|
