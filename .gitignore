@@ -16,3 +16,6 @@ Thumbs.db
 .DS_Store
 *.log
 .vscode/
+
+# pcx install 寫在 ~\.pcx 的版本檔
+version.json

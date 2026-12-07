@@ -26,7 +26,9 @@ $GuiFontLog  = [Drawing.Font]::new('Consolas', 10)
 $script:GuiJob = $null       # 執行中的子行程
 $script:GuiStatus = @{}      # 名稱 -> 最近一次 pcx status 的結果文字
 $script:GuiUI = @{}          # 主視窗的控制項
-$GuiTitle = 'pcx 精靈 - 讓這台電腦 (PC1) 操作另一台 PC2'   # 防多開時以這個標題找既有視窗
+# 標題列帶版號 (git 提交編號短碼，pcx install 時寫入 version.json)，一眼確認裝的是哪一版。
+# 防多開時以這個完整標題找既有視窗：同一版的精靈會被帶到前景；不同版的找不到時改跳提示 (仍由 Mutex 擋住第二個視窗)。
+$GuiTitle = "pcx 精靈 - 讓這台電腦 (PC1) 操作另一台 PC2  [版本 $(try { Format-PcxVersion } catch { '未知' })]"
 # pcx status 的 [diag:代碼] → 清單「在線狀態」欄的簡短說明
 $GuiDiagShort = @{
     PORT_CLOSED     = 'sshd 沒在執行 (到 PC2 執行 REPAIR.cmd)'
